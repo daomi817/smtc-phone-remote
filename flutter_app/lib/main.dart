@@ -1,0 +1,1728 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'lan_discovery.dart';
+import 'app_theme.dart';
+
+const String defaultBaseUrl = '';
+const String prefsBaseUrl = 'music_remote_base_url';
+const String prefsToken = 'music_remote_token';
+const String prefsPlayer = 'music_remote_player';
+
+const Map<String, String> playerLogos = {
+  'kugou': 'assets/logos/kugou.png',
+  'qq': 'assets/logos/qqmusic.png',
+  'netease': 'assets/logos/netease.png',
+};
+
+const Map<String, String> statusLabels = {
+  'playing': '正在播放',
+  'paused': '已暂停',
+  'stopped': '已停止',
+  'opened': '已就绪',
+  'changing': '切换中',
+  'closed': '未连接',
+  'unknown': '状态未知',
+  'disconnected': '未连接',
+};
+
+class _AppBackground extends StatelessWidget {
+  const _AppBackground({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [palette.background, palette.backgroundEnd],
+        ),
+      ),
+      child: Stack(
+        children: [
+          Positioned(
+            top: -170,
+            right: -150,
+            child: _Glow(
+              size: 380,
+              color: palette.accent.withValues(alpha: 0.24),
+            ),
+          ),
+          Positioned(
+            bottom: -190,
+            left: -170,
+            child: _Glow(
+              size: 420,
+              color: palette.accentStrong.withValues(alpha: 0.16),
+            ),
+          ),
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _Glow extends StatelessWidget {
+  const _Glow({required this.size, required this.color});
+
+  final double size;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: RadialGradient(colors: [color, color.withValues(alpha: 0)]),
+        ),
+      ),
+    );
+  }
+}
+
+BoxDecoration _panelDecoration(
+  AppPalette palette, {
+  Color? color,
+  Border? border,
+}) {
+  return BoxDecoration(
+    color: color ?? palette.surface,
+    borderRadius: BorderRadius.circular(26),
+    border: border ?? Border.all(color: palette.border),
+  );
+}
+
+typedef DiscoverServers = Future<List<DiscoveredServer>> Function();
+typedef ProbeServer = Future<bool> Function(String baseUrl);
+
+Future<bool> defaultProbeServer(String baseUrl) async {
+  try {
+    final response = await http
+        .get(Uri.parse('$baseUrl/api/health'))
+        .timeout(const Duration(seconds: 1));
+    return response.statusCode == 200;
+  } catch (_) {
+    return false;
+  }
+}
+
+const String prefsThemeMode = 'music_remote_theme_mode';
+
+ThemeMode _themeModeFromName(String? name) {
+  return ThemeMode.values.asNameMap()[name] ?? ThemeMode.system;
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  var initialThemeMode = ThemeMode.system;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    initialThemeMode = _themeModeFromName(prefs.getString(prefsThemeMode));
+  } catch (_) {
+    // Keep the system theme if preferences are temporarily unavailable.
+  }
+  runApp(MusicRemoteApp(initialThemeMode: initialThemeMode));
+}
+
+class MusicRemoteApp extends StatefulWidget {
+  const MusicRemoteApp({
+    super.key,
+    this.initialThemeMode = ThemeMode.system,
+    this.discoverServers = LanDiscovery.discover,
+    this.probeServer = defaultProbeServer,
+  });
+
+  final ThemeMode initialThemeMode;
+  final DiscoverServers discoverServers;
+  final ProbeServer probeServer;
+
+  @override
+  State<MusicRemoteApp> createState() => _MusicRemoteAppState();
+}
+
+class _MusicRemoteAppState extends State<MusicRemoteApp> {
+  late ThemeMode _themeMode = widget.initialThemeMode;
+
+  void _changeThemeMode(ThemeMode mode) {
+    if (mode == _themeMode) return;
+    setState(() => _themeMode = mode);
+    unawaited(_saveThemeMode(mode));
+  }
+
+  Future<void> _saveThemeMode(ThemeMode mode) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(prefsThemeMode, mode.name);
+    } catch (_) {
+      // The selected mode still applies for this session.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: '音乐遥控器',
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.theme(Brightness.light),
+      darkTheme: AppTheme.theme(Brightness.dark),
+      themeMode: _themeMode,
+      builder: (context, child) {
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: AppTheme.overlayStyle(context),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
+      home: RemoteHome(
+        discoverServers: widget.discoverServers,
+        probeServer: widget.probeServer,
+        themeMode: _themeMode,
+        onThemeModeChanged: _changeThemeMode,
+      ),
+    );
+  }
+}
+
+class _ThemeModeMenu extends StatelessWidget {
+  const _ThemeModeMenu({required this.mode, required this.onChanged});
+
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<ThemeMode>(
+      tooltip: '主题颜色',
+      initialValue: mode,
+      onSelected: onChanged,
+      icon: Icon(switch (mode) {
+        ThemeMode.system => Icons.brightness_auto_outlined,
+        ThemeMode.light => Icons.light_mode_outlined,
+        ThemeMode.dark => Icons.dark_mode_outlined,
+      }),
+      itemBuilder: (context) => [
+        CheckedPopupMenuItem(
+          value: ThemeMode.system,
+          checked: mode == ThemeMode.system,
+          child: Text('跟随系统'),
+        ),
+        CheckedPopupMenuItem(
+          value: ThemeMode.light,
+          checked: mode == ThemeMode.light,
+          child: Text('浅色'),
+        ),
+        CheckedPopupMenuItem(
+          value: ThemeMode.dark,
+          checked: mode == ThemeMode.dark,
+          child: Text('深色'),
+        ),
+      ],
+    );
+  }
+}
+
+class RemoteHome extends StatefulWidget {
+  const RemoteHome({
+    super.key,
+    required this.discoverServers,
+    required this.probeServer,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
+
+  final DiscoverServers discoverServers;
+  final ProbeServer probeServer;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  State<RemoteHome> createState() => _RemoteHomeState();
+}
+
+class _RemoteHomeState extends State<RemoteHome> {
+  final TextEditingController _codeController = TextEditingController();
+  String _baseUrl = defaultBaseUrl;
+  String _deviceName = '';
+  List<DiscoveredServer> _devices = const [];
+
+  SharedPreferences? _prefs;
+  String? _token;
+  String? _selectedPlayer;
+  Map<String, dynamic>? _status;
+  String _message = '';
+  bool _loading = true;
+  bool _busy = false;
+  bool _networkError = false;
+  bool _discovering = false;
+  String _discoveryMessage = '';
+  Timer? _pollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPreferences();
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  void _safeSetState(VoidCallback callback) {
+    if (mounted) setState(callback);
+  }
+
+  List<dynamic> get _players {
+    final players = _status?['players'];
+    return players is List ? players : const [];
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _prefs = prefs;
+      final baseUrl = prefs.getString(prefsBaseUrl) ?? defaultBaseUrl;
+      _baseUrl = _normalizeUrl(baseUrl);
+      _token = prefs.getString(prefsToken);
+      _selectedPlayer = prefs.getString(prefsPlayer);
+    } catch (_) {
+      _message = '无法读取本地设置，将继续使用默认配置。';
+    }
+    _safeSetState(() => _loading = false);
+    if (_baseUrl.isNotEmpty) {
+      final name = await _fetchDeviceName(_baseUrl);
+      if (name != null) _safeSetState(() => _deviceName = name);
+    }
+    await _discoverServer();
+    if (_token != null && _baseUrl.isNotEmpty) {
+      _startPolling();
+      await _refreshStatus();
+    }
+  }
+
+  Future<String?> _fetchDeviceName(String url) async {
+    try {
+      final response = await http
+          .get(Uri.parse('$url/api/health'))
+          .timeout(const Duration(seconds: 1));
+      if (response.statusCode != 200) return null;
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final name = data['name'];
+      return name is String && name.isNotEmpty ? name : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _discoverServer() async {
+    if (_discovering) return;
+    _safeSetState(() {
+      _discovering = true;
+      _discoveryMessage = '正在查找电脑...';
+    });
+
+    try {
+      final devices = await widget.discoverServers();
+      if (!mounted) return;
+      _safeSetState(() => _devices = devices);
+      if (devices.isEmpty) {
+        _safeSetState(() {
+          _discoveryMessage = _baseUrl.isEmpty
+              ? '未找到电脑，请确认电脑端服务已启动。'
+              : '未找到新电脑，仍使用上次连接的设备。';
+        });
+        return;
+      }
+
+      for (final device in devices) {
+        if (await widget.probeServer(device.url)) {
+          if (!mounted) return;
+          final changed = device.url != _baseUrl;
+          final name = device.name.isNotEmpty
+              ? device.name
+              : (await _fetchDeviceName(device.url) ?? '电脑');
+          _baseUrl = _normalizeUrl(device.url);
+          await _prefs?.setString(prefsBaseUrl, _baseUrl);
+          _safeSetState(() {
+            _deviceName = name;
+            _discoveryMessage = '已发现电脑：$name';
+            if (changed && _token != null) {
+              _message = '已切换到新发现的电脑，正在重新连接...';
+            }
+          });
+          if (_token != null && changed) {
+            _stopPolling();
+            _startPolling();
+            await _refreshStatus();
+          }
+          return;
+        }
+      }
+
+      _safeSetState(() => _discoveryMessage = '发现电脑但连接失败，请检查防火墙。');
+    } catch (_) {
+      _safeSetState(() => _discoveryMessage = '查找失败，请确认电脑端服务已启动。');
+    } finally {
+      _safeSetState(() => _discovering = false);
+    }
+  }
+
+  Future<void> _selectDevice(DiscoveredServer device) async {
+    final url = _normalizeUrl(device.url);
+    if (url == _baseUrl) return;
+    _stopPolling();
+    _baseUrl = url;
+    _deviceName = device.name.isNotEmpty ? device.name : '电脑';
+    _token = null;
+    _status = null;
+    await _prefs?.setString(prefsBaseUrl, url);
+    await _prefs?.remove(prefsToken);
+    _safeSetState(() {
+      _message = '已选择 $_deviceName，请输入配对码。';
+    });
+  }
+
+  static String _normalizeUrl(String value) {
+    var url = value.trim();
+    while (url.endsWith('/')) {
+      url = url.substring(0, url.length - 1);
+    }
+    if (!url.startsWith('http://') && !url.startsWith('https://')) {
+      url = 'http://$url';
+    }
+    return url;
+  }
+
+  static String _friendlyError(Object error) {
+    final text = error.toString();
+    if (text.contains('TimeoutException')) {
+      return '连接电脑超时，请稍后重试。';
+    }
+    if (text.contains('SocketException') || text.contains('ClientException')) {
+      return '无法连接电脑，请检查地址、网络和防火墙。';
+    }
+    return '请求失败，请稍后重试。';
+  }
+
+  Map<String, String> _headers() {
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (_token != null && _token!.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $_token';
+    }
+    return headers;
+  }
+
+  Future<http.Response> _get(String path) {
+    return http
+        .get(Uri.parse('$_baseUrl$path'), headers: _headers())
+        .timeout(const Duration(seconds: 5));
+  }
+
+  Future<http.Response> _post(String path, Map<String, dynamic> body) {
+    return http
+        .post(
+          Uri.parse('$_baseUrl$path'),
+          headers: _headers(),
+          body: jsonEncode(body),
+        )
+        .timeout(const Duration(seconds: 5));
+  }
+
+  void _startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 2), (_) {
+      if (_token != null) _refreshStatus();
+    });
+  }
+
+  void _stopPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+  }
+
+  void _handleUnauthorized() {
+    _stopPolling();
+    _token = null;
+    _status = null;
+    _networkError = false;
+    _prefs?.remove(prefsToken);
+    _safeSetState(() {
+      _message = '配对已失效，请重新输入电脑端配对码。';
+    });
+  }
+
+  Future<void> _pair() async {
+    final code = _codeController.text.trim();
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      _safeSetState(() => _message = '请输入 6 位数字配对码。');
+      return;
+    }
+    if (_baseUrl.isEmpty) {
+      _safeSetState(() => _message = '请先查找并选择要连接的电脑。');
+      return;
+    }
+    if (_prefs == null) return;
+
+    final url = _baseUrl;
+    await _prefs!.setString(prefsBaseUrl, url);
+    _safeSetState(() {
+      _busy = true;
+      _message = '正在连接...';
+    });
+
+    try {
+      final response = await http
+          .post(
+            Uri.parse('$url/api/pair'),
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({'code': code}),
+          )
+          .timeout(const Duration(seconds: 5));
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      if (response.statusCode == 200 && data['token'] is String) {
+        _token = data['token'] as String;
+        await _prefs!.setString(prefsToken, _token!);
+        _safeSetState(() {
+          _message = '';
+          _networkError = false;
+        });
+        _startPolling();
+        await _refreshStatus();
+      } else {
+        _safeSetState(() {
+          _message = '${data['message'] ?? '配对失败，请核对配对码。'}';
+        });
+      }
+    } catch (error) {
+      _safeSetState(() => _message = _friendlyError(error));
+    } finally {
+      _safeSetState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshStatus() async {
+    if (_token == null) return;
+    final suffix = _selectedPlayer != null
+        ? '?player=${Uri.encodeComponent(_selectedPlayer!)}'
+        : '';
+
+    try {
+      final response = await _get('/api/status$suffix');
+      if (response.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final selected = data['selected_player'];
+      if (selected is String && selected.isNotEmpty) {
+        _selectedPlayer = selected;
+        await _prefs?.setString(prefsPlayer, selected);
+      }
+      _safeSetState(() {
+        _status = data;
+        _networkError = false;
+        _message = '${data['message'] ?? ''}';
+      });
+    } catch (error) {
+      _safeSetState(() {
+        _status = null;
+        _networkError = true;
+        _message = _friendlyError(error);
+      });
+    }
+  }
+
+  Future<void> _selectPlayer(String playerId) async {
+    if (playerId == _selectedPlayer || _busy) return;
+    HapticFeedback.selectionClick();
+    _selectedPlayer = playerId;
+    await _prefs?.setString(prefsPlayer, playerId);
+    await _refreshStatus();
+  }
+
+  Future<void> _control(String action) async {
+    if (_token == null || _busy) return;
+    HapticFeedback.selectionClick();
+    _safeSetState(() => _busy = true);
+
+    try {
+      final response = await _post('/api/control', {
+        'action': action,
+        if (_selectedPlayer != null) 'player': _selectedPlayer,
+      });
+      if (response.statusCode == 401) {
+        _handleUnauthorized();
+        return;
+      }
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      _safeSetState(() {
+        _message = '${data['message'] ?? ''}';
+      });
+      if (data['ok'] == true) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        await _refreshStatus();
+      }
+    } catch (error) {
+      _safeSetState(() => _message = _friendlyError(error));
+    } finally {
+      _safeSetState(() => _busy = false);
+    }
+  }
+
+  void _reconnect() {
+    _stopPolling();
+    _token = null;
+    _status = null;
+    _codeController.clear();
+    _prefs?.remove(prefsToken);
+    _safeSetState(() {
+      _message = '请输入电脑端显示的 6 位配对码。';
+    });
+    _discoverServer();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _AppBackground(
+        child: SafeArea(
+          child: _loading
+              ? const Center(child: CircularProgressIndicator())
+              : _token == null
+              ? _buildPairView()
+              : _buildRemoteView(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPairView() {
+    final palette = AppPalette.of(context);
+    final horizontalPadding = MediaQuery.sizeOf(context).width < 360
+        ? 16.0
+        : 24.0;
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        18,
+        horizontalPadding,
+        32,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const Spacer(),
+                  const _BrandLockup(),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: _ThemeModeMenu(
+                        mode: widget.themeMode,
+                        onChanged: widget.onThemeModeChanged,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 26),
+              Text(
+                '音乐遥控器',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 32,
+                  height: 1.1,
+                  fontWeight: FontWeight.w700,
+                  color: palette.text,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                '把手机变成电脑的音乐遥控器',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: palette.muted,
+                  fontSize: 15,
+                  height: 1.5,
+                ),
+              ),
+              const SizedBox(height: 30),
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: _panelDecoration(palette),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: palette.accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.computer_outlined,
+                            color: palette.accent,
+                            size: 21,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '连接电脑',
+                                style: TextStyle(
+                                  color: palette.text,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                '自动发现电脑后输入配对码',
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 18),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.accent.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: palette.accent.withValues(alpha: 0.16),
+                        ),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            children: [
+                              if (_discovering)
+                                SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: palette.accent,
+                                  ),
+                                )
+                              else
+                                Icon(
+                                  _deviceName.isNotEmpty
+                                      ? Icons.desktop_windows_outlined
+                                      : Icons.wifi_find_rounded,
+                                  color: _deviceName.isNotEmpty
+                                      ? palette.success
+                                      : palette.muted,
+                                  size: 19,
+                                ),
+                              const SizedBox(width: 9),
+                              Expanded(
+                                child: Text(
+                                  _deviceName.isNotEmpty
+                                      ? _deviceName
+                                      : '未找到电脑',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: _deviceName.isNotEmpty
+                                        ? palette.text
+                                        : palette.muted,
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.35,
+                                  ),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: _discovering
+                                    ? null
+                                    : _discoverServer,
+                                child: Text('重新查找'),
+                              ),
+                            ],
+                          ),
+                          if (_devices.length > 1) ...[
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final device in _devices)
+                                  ChoiceChip(
+                                    label: Text(
+                                      device.name.isNotEmpty
+                                          ? device.name
+                                          : '电脑',
+                                    ),
+                                    selected: device.url == _baseUrl,
+                                    onSelected: (_) => _selectDevice(device),
+                                  ),
+                              ],
+                            ),
+                          ],
+                          const SizedBox(height: 6),
+                          Text(
+                            _discoveryMessage,
+                            style: TextStyle(
+                              color: palette.muted,
+                              fontSize: 12,
+                              height: 1.35,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    TextField(
+                      controller: _codeController,
+                      keyboardType: TextInputType.number,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) {
+                        if (!_busy) _pair();
+                      },
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 25,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 7,
+                        color: palette.text,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: '配对码',
+                        hintText: '123456',
+                        prefixIcon: Icon(Icons.pin_outlined),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    SizedBox(
+                      height: 56,
+                      child: FilledButton.icon(
+                        onPressed: _busy ? null : _pair,
+                        icon: _busy
+                            ? SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: palette.text,
+                                ),
+                              )
+                            : Icon(Icons.arrow_forward_rounded),
+                        label: Text(_busy ? '正在连接...' : '连接电脑'),
+                      ),
+                    ),
+                    if (_message.isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: palette.danger.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: palette.danger.withValues(alpha: 0.22),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.error_outline_rounded,
+                              color: palette.danger,
+                              size: 19,
+                            ),
+                            const SizedBox(width: 9),
+                            Expanded(
+                              child: Text(
+                                _message,
+                                style: TextStyle(
+                                  color: palette.danger,
+                                  fontSize: 13,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: const [
+                  _SupportChip(playerId: 'kugou', label: '酷狗音乐'),
+                  _SupportChip(playerId: 'qq', label: 'QQ 音乐'),
+                  _SupportChip(playerId: 'netease', label: '网易云音乐'),
+                ],
+              ),
+              const SizedBox(height: 20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.wifi_tethering_rounded,
+                    color: palette.muted,
+                    size: 16,
+                  ),
+                  SizedBox(width: 7),
+                  Flexible(
+                    child: Text(
+                      '同一局域网或 VPN 组网后即可使用',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: palette.muted, fontSize: 12),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRemoteView() {
+    final palette = AppPalette.of(context);
+    final horizontalPadding = MediaQuery.sizeOf(context).width < 360
+        ? 16.0
+        : 20.0;
+    final status = _status;
+    final players = _players;
+    final available = status?['available'] as bool? ?? false;
+    final state = status?['status'] as String?;
+    final playing = state == 'playing';
+    final unknown = state == 'unknown';
+    final canPrevious = status?['can_previous'] as bool? ?? false;
+    final canNext = status?['can_next'] as bool? ?? false;
+    final canToggle = playing
+        ? (status?['can_pause'] as bool? ?? false)
+        : (status?['can_play'] as bool? ?? false);
+
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(
+        horizontalPadding,
+        12,
+        horizontalPadding,
+        28,
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7,
+                            height: 7,
+                            decoration: BoxDecoration(
+                              color: _networkError
+                                  ? palette.danger
+                                  : palette.success,
+                              shape: BoxShape.circle,
+                              boxShadow: [
+                                BoxShadow(
+                                  color:
+                                      (_networkError
+                                              ? palette.danger
+                                              : palette.success)
+                                          .withValues(alpha: 0.45),
+                                  blurRadius: 10,
+                                  spreadRadius: 1,
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 7),
+                          Text(
+                            _networkError
+                                ? '连接异常'
+                                : available
+                                ? '电脑端已连接'
+                                : '等待播放器',
+                            style: TextStyle(
+                              color: palette.muted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '音乐遥控',
+                        style: TextStyle(
+                          color: palette.text,
+                          fontSize: 25,
+                          height: 1.1,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _ThemeModeMenu(
+                        mode: widget.themeMode,
+                        onChanged: widget.onThemeModeChanged,
+                      ),
+                      TextButton(onPressed: _reconnect, child: Text('重新配对')),
+                    ],
+                  ),
+                ],
+              ),
+              if (players.isNotEmpty) ...[
+                const SizedBox(height: 26),
+                Row(
+                  children: [
+                    Text(
+                      '选择播放器',
+                      style: TextStyle(
+                        color: palette.text,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Spacer(),
+                    Text(
+                      'SMTC 已检测',
+                      style: TextStyle(color: palette.muted, fontSize: 11),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 84,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: players.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final player = players[index] as Map<String, dynamic>;
+                      final id = '${player['id'] ?? ''}';
+                      final selected = id == _selectedPlayer;
+                      return _PlayerChip(
+                        playerId: id,
+                        name: '${player['name'] ?? ''}',
+                        status: '${player['status'] ?? ''}',
+                        selected: selected,
+                        enabled: !_busy,
+                        onTap: () => _selectPlayer(id),
+                      );
+                    },
+                  ),
+                ),
+              ],
+              const SizedBox(height: 22),
+              if (!available || status == null)
+                _EmptyState(
+                  message: _networkError
+                      ? (_message.isNotEmpty ? _message : '无法连接电脑，请检查网络后重新查找。')
+                      : (status?['message']?.toString() ??
+                            '还没有检测到播放器，请先打开播放器并播放一首歌。'),
+                  onRetry: _refreshStatus,
+                )
+              else ...[
+                _NowPlayingCard(
+                  playerId: _selectedPlayer,
+                  title: '${status['title'] ?? ''}',
+                  artist: '${status['artist'] ?? ''}',
+                  stateLabel: unknown
+                      ? '媒体键模式'
+                      : playing
+                      ? '正在播放'
+                      : '已暂停',
+                  playing: playing,
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 22,
+                  ),
+                  decoration: _panelDecoration(
+                    palette,
+                    color: palette.surface.withValues(alpha: 0.72),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ControlButton(
+                          icon: Icons.skip_previous_rounded,
+                          label: '上一首',
+                          enabled: canPrevious && !_busy,
+                          onPressed: () => _control('prev'),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        flex: 2,
+                        child: _ControlButton(
+                          icon: playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          label: playing ? '暂停' : '播放',
+                          primary: true,
+                          enabled: canToggle && !_busy,
+                          onPressed: () => _control('toggle'),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: _ControlButton(
+                          icon: Icons.skip_next_rounded,
+                          label: '下一首',
+                          enabled: canNext && !_busy,
+                          onPressed: () => _control('next'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (_message.isNotEmpty && available) ...[
+                const SizedBox(height: 16),
+                _StatusNotice(message: _message),
+              ],
+              const SizedBox(height: 22),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    Icons.shield_outlined,
+                    color: palette.muted.withValues(alpha: 0.8),
+                    size: 15,
+                  ),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '电脑端服务需保持开启 · 建议仅在可信网络中使用',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: palette.muted, fontSize: 11),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlayerLogo extends StatelessWidget {
+  const _PlayerLogo(this.playerId, {this.size = 18});
+
+  final String playerId;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final asset = playerLogos[playerId];
+    if (asset == null) {
+      return SizedBox(width: size, height: size);
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(size * 0.28),
+      child: Image.asset(asset, width: size, height: size, fit: BoxFit.cover),
+    );
+  }
+}
+
+class _BrandLockup extends StatelessWidget {
+  const _BrandLockup();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: palette.surface.withValues(alpha: 0.82),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: palette.accent.withValues(alpha: 0.22)),
+        boxShadow: [
+          BoxShadow(
+            color: palette.accent.withValues(alpha: 0.16),
+            blurRadius: 30,
+            offset: const Offset(0, 14),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _PlayerLogo('kugou', size: 46),
+          SizedBox(width: 9),
+          _PlayerLogo('qq', size: 46),
+          SizedBox(width: 9),
+          _PlayerLogo('netease', size: 46),
+        ],
+      ),
+    );
+  }
+}
+
+class _SupportChip extends StatelessWidget {
+  const _SupportChip({required this.playerId, required this.label});
+
+  final String playerId;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+      decoration: BoxDecoration(
+        color: palette.surface.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: palette.divider),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _PlayerLogo(playerId, size: 18),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              color: palette.muted,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PlayerChip extends StatelessWidget {
+  const _PlayerChip({
+    required this.playerId,
+    required this.name,
+    required this.status,
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String playerId;
+  final String name;
+  final String status;
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final stateLabel = statusLabels[status] ?? '状态未知';
+    final isPlaying = status == 'playing';
+    return SizedBox(
+      width: 132,
+      child: OutlinedButton(
+        onPressed: enabled ? onTap : null,
+        style: OutlinedButton.styleFrom(
+          minimumSize: const Size(132, 82),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          side: BorderSide(
+            color: selected ? palette.accent : palette.divider,
+            width: selected ? 1.4 : 1,
+          ),
+          backgroundColor: selected
+              ? palette.accent.withValues(alpha: 0.14)
+              : palette.surface.withValues(alpha: 0.58),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Row(
+              children: [
+                _PlayerLogo(playerId, size: 27),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.text,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 9),
+            Row(
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: isPlaying ? palette.success : palette.muted,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  stateLabel,
+                  style: TextStyle(
+                    color: isPlaying ? palette.success : palette.muted,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NowPlayingCard extends StatelessWidget {
+  const _NowPlayingCard({
+    required this.playerId,
+    required this.title,
+    required this.artist,
+    required this.stateLabel,
+    required this.playing,
+  });
+
+  final String? playerId;
+  final String title;
+  final String artist;
+  final String stateLabel;
+  final bool playing;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final statusColor = playing ? palette.success : palette.muted;
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [palette.cardStart, palette.cardEnd],
+        ),
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: palette.accent.withValues(alpha: 0.22)),
+        boxShadow: [
+          BoxShadow(
+            color: palette.accent.withValues(alpha: 0.12),
+            blurRadius: 34,
+            offset: const Offset(0, 18),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(28),
+        child: Stack(
+          children: [
+            Positioned(
+              top: -70,
+              right: -60,
+              child: IgnorePointer(
+                child: Container(
+                  width: 210,
+                  height: 210,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: RadialGradient(
+                      colors: [
+                        palette.accent.withValues(alpha: 0.18),
+                        palette.accent.withValues(alpha: 0),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: statusColor.withValues(alpha: 0.18),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              playing
+                                  ? Icons.graphic_eq_rounded
+                                  : Icons.pause_circle_outline_rounded,
+                              size: 15,
+                              color: statusColor,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              stateLabel,
+                              style: TextStyle(
+                                color: statusColor,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        'NOW PLAYING',
+                        style: TextStyle(
+                          color: palette.subtle,
+                          fontSize: 10,
+                          letterSpacing: 1.4,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
+                  Row(
+                    children: [
+                      Container(
+                        width: 98,
+                        height: 98,
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [palette.albumStart, palette.albumEnd],
+                          ),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: palette.accent.withValues(alpha: 0.20),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: palette.accent.withValues(alpha: 0.10),
+                              blurRadius: 18,
+                              offset: const Offset(0, 10),
+                            ),
+                          ],
+                        ),
+                        child: Center(
+                          child: _PlayerLogo(playerId ?? '', size: 58),
+                        ),
+                      ),
+                      const SizedBox(width: 18),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title.isEmpty ? '未获取到歌曲' : title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.text,
+                                fontSize: 23,
+                                height: 1.25,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              artist.isEmpty ? '未知歌手' : artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Divider(color: palette.divider, height: 1),
+                  const SizedBox(height: 13),
+                  Row(
+                    children: [
+                      Icon(
+                        Icons.sensors_rounded,
+                        size: 15,
+                        color: palette.accent.withValues(alpha: 0.85),
+                      ),
+                      const SizedBox(width: 6),
+                      Text(
+                        stateLabel == '媒体键模式'
+                            ? '媒体键模式 · 状态受限'
+                            : 'Windows SMTC · 实时同步',
+                        style: TextStyle(color: palette.muted, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ControlButton extends StatelessWidget {
+  const _ControlButton({
+    required this.icon,
+    required this.label,
+    required this.enabled,
+    required this.onPressed,
+    this.primary = false,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool enabled;
+  final VoidCallback onPressed;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final radius = BorderRadius.circular(26);
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.42,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: enabled ? onPressed : null,
+            borderRadius: radius,
+            child: Ink(
+              decoration: BoxDecoration(
+                gradient: primary
+                    ? LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [palette.accent, palette.accentStrong],
+                      )
+                    : null,
+                color: primary ? null : palette.surfaceStrong,
+                borderRadius: radius,
+                border: Border.all(
+                  color: primary
+                      ? palette.accent.withValues(alpha: 0.55)
+                      : palette.border,
+                ),
+                boxShadow: primary
+                    ? [
+                        BoxShadow(
+                          color: palette.accentStrong.withValues(alpha: 0.28),
+                          blurRadius: 24,
+                          offset: const Offset(0, 12),
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Container(
+                constraints: BoxConstraints(minHeight: primary ? 108 : 86),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 4,
+                  vertical: 16,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      icon,
+                      size: primary ? 36 : 27,
+                      color: primary ? Colors.white : palette.text,
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: primary ? Colors.white : palette.text,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(28),
+      decoration: _panelDecoration(
+        palette,
+        color: palette.surface.withValues(alpha: 0.78),
+      ),
+      child: Column(
+        children: [
+          Container(
+            width: 68,
+            height: 68,
+            decoration: BoxDecoration(
+              color: palette.accent.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+              border: Border.all(color: palette.accent.withValues(alpha: 0.18)),
+            ),
+            child: Icon(
+              Icons.headphones_outlined,
+              color: palette.accent,
+              size: 30,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            '暂时没有可用播放器',
+            style: TextStyle(
+              color: palette.text,
+              fontSize: 19,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 9),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: palette.muted, fontSize: 13, height: 1.6),
+          ),
+          const SizedBox(height: 20),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.tonalIcon(
+              onPressed: onRetry,
+              icon: Icon(Icons.refresh_rounded, size: 19),
+              label: Text('重新检测'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusNotice extends StatelessWidget {
+  const _StatusNotice({required this.message});
+
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: palette.accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.accent.withValues(alpha: 0.14)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline_rounded, color: palette.accent, size: 19),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: palette.muted, fontSize: 12, height: 1.5),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

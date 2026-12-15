@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="音乐遥控">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/logos/app-icon-192.png">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+  <title>音乐遥控器</title>
+</head>
+<body>
+  <main class="app">
+    <section id="pairView" class="panel pairing-panel" aria-labelledby="pairTitle">
+      <div class="brand-logos" aria-hidden="true">
+        <img src="/assets/logos/kugou.png" alt="">
+        <img src="/assets/logos/qqmusic.png" alt="">
+        <img src="/assets/logos/netease.png" alt="">
+      </div>
+      <h1 id="pairTitle">音乐遥控器</h1>
+      <p class="muted">输入电脑端显示的 6 位配对码</p>
+      <form id="pairForm" class="pair-form">
+        <label class="sr-only" for="pairCode">配对码</label>
+        <input
+          id="pairCode"
+          name="code"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]{6}"
+          maxlength="6"
+          autocomplete="one-time-code"
+          placeholder="例如 123456"
+          aria-describedby="pairHelp pairMessage"
+          aria-invalid="false"
+          required
+        >
+        <button id="pairButton" class="primary-button" type="submit">连接电脑</button>
+      </form>
+      <p id="pairMessage" class="message" role="status" aria-live="polite"></p>
+      <p id="pairHelp" class="hint">手机与电脑需处于同一局域网，或已通过 VPN 组网</p>
+    </section>
+
+    <section id="remoteView" class="panel remote-panel" hidden aria-labelledby="remoteTitle">
+      <header class="topbar">
+        <div>
+          <p class="section-label">正在控制</p>
+          <h1 id="remoteTitle">音乐遥控</h1>
+        </div>
+        <div class="topbar-actions">
+          <button id="reconnectButton" class="text-button" type="button">重新配对</button>
+          <div id="connectionPill" class="connection-pill" role="status" aria-live="polite">
+            <span id="connectionDot" class="connection-dot" aria-hidden="true"></span>
+            <span id="backendText">正在连接</span>
+          </div>
+        </div>
+      </header>
+
+      <div id="playerSection" class="player-section">
+        <p class="section-label">选择播放器</p>
+        <div id="playerList" class="player-list" aria-label="选择播放器"></div>
+      </div>
+
+      <div id="emptyState" class="empty-state" hidden>
+        <div class="empty-icon" aria-hidden="true">!</div>
+        <h2 id="emptyTitle">还没有检测到播放器</h2>
+        <p id="emptyDescription" class="muted"></p>
+        <ol id="emptySteps" class="empty-steps"></ol>
+        <button id="refreshButton" class="secondary-button" type="button">重新检测</button>
+      </div>
+
+      <div id="nowPlaying" class="now-playing" aria-live="polite">
+        <div id="cover" class="cover" aria-hidden="true">
+          <img id="coverLogo" class="cover-logo" src="" alt="" hidden>
+          <span class="cover-wave"></span>
+        </div>
+        <div class="track-info">
+          <p id="playState" class="play-state" data-status="offline">正在读取状态</p>
+          <h2 id="trackTitle">等待播放器播放</h2>
+          <p id="trackArtist" class="muted">—</p>
+        </div>
+      </div>
+
+      <div id="controls" class="controls" aria-label="播放控制">
+        <button id="prevButton" class="control-button secondary" type="button" aria-label="上一首" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 5v14M18 6l-9 6 9 6z"></path>
+          </svg>
+          <span>上一首</span>
+        </button>
+        <button id="toggleButton" class="control-button main-control" type="button" aria-label="播放或暂停" disabled>
+          <svg class="icon-play" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M8 5v14l11-7z"></path>
+          </svg>
+          <svg class="icon-pause" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M7 5h4v14H7zM13 5h4v14h-4z"></path>
+          </svg>
+          <span id="toggleLabel">播放</span>
+        </button>
+        <button id="nextButton" class="control-button secondary" type="button" aria-label="下一首" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 5v14M6 6l9 6-9 6z"></path>
+          </svg>
+          <span>下一首</span>
+        </button>
+      </div>
+
+      <p id="statusMessage" class="status-message" role="status" aria-live="polite"></p>
+      <p class="footer-hint">电脑端服务需保持开启 · 建议仅在可信网络中使用</p>
+    </section>
+  </main>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

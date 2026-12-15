@@ -1,0 +1,4 @@
+# PyWinRT Windows.Media.Control bindings
+# Source: https://github.com/pywinrt/pywinrt
+# License: MIT
+winrt-Windows.Media.Control==4!10.0.28000.3231

@@ -1,0 +1,24 @@
+{
+  "name": "音乐遥控器",
+  "short_name": "音乐遥控",
+  "description": "在局域网或 VPN 内控制电脑上的酷狗、QQ 音乐和网易云音乐",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070b16",
+  "theme_color": "#070b16",
+  "icons": [
+    {
+      "src": "/assets/logos/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/logos/app-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

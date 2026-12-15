@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">音乐遥控器应用图标</title>
+  <desc id="desc">深蓝底色上的白色播放三角形与蓝色无线信号弧线</desc>
+  <rect width="1024" height="1024" fill="#0B1220"/>
+  <polygon points="250,364 250,660 540,512" fill="#F5F7FF" stroke="#F5F7FF" stroke-width="44" stroke-linejoin="round"/>
+  <path d="M 619.49 384.79 A 150 150 0 0 1 619.49 639.21" fill="none" stroke="#4F8CFF" stroke-width="64" stroke-linecap="round"/>
+  <path d="M 669.83 304.23 A 245 245 0 0 1 669.83 719.77" fill="none" stroke="#4F8CFF" stroke-width="64" stroke-linecap="round"/>
+</svg>

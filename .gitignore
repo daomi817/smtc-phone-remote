@@ -1,0 +1,35 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local settings and secrets
+.env
+.env.*
+credentials.json
+*.jks
+*.keystore
+key.properties
+
+# Flutter / Dart / Android
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+.pub/
+build/
+flutter_app/android/.gradle/
+flutter_app/android/local.properties
+
+# IDE and operating-system files
+.idea/
+.vscode/
+*.code-workspace
+.impeccable.md
+.DS_Store
+Thumbs.db
+
+# Locally built installers; public binaries are attached to GitHub Releases
+dist/
+.tools/

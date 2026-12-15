@@ -52,7 +52,7 @@ py -3 -m venv .venv
 
 ### 2. 开启播放器 SMTC
 
-先在酷狗、QQ 音乐或网易云音乐中实际播放一首歌，并在播放器设置中开启“系统媒体控制 / SMTC”。可先运行以下命令检查：
+先在PC客户端酷狗、QQ 音乐或网易云音乐中实际播放一首歌，并在PC客户端音乐播放器设置中开启“系统媒体控制 / SMTC”。可先运行以下命令检查：
 
 ```powershell
 .venv\Scripts\python.exe server.py --check

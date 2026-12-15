@@ -12,7 +12,8 @@
 - 按设备名自动发现电脑，App 不展示、也不要求输入电脑 IP。
 - 6位配对码配对，后续请求使用随机 Bearer Token。
 - 显示歌曲、歌手、播放器和播放状态，可切换控制目标。
-- 深色、浅色、跟随系统三种主题，选择会保存在手机本地。
+- 点击顶部图标直接切换深色、浅色主题，选择会保存在手机本地。
+- 固定顶部信息、可滚动歌曲状态与底部控制区，正确避让系统导航栏，消除多余底部留白。
 - 适配系统状态栏、导航栏、小屏、横屏、大屏和字体缩放。
 - SMTC 不可用时，可手动切换到 Windows 媒体键兜底模式。
 - 双击 `start.bat` 启动，不包含开机自启。
@@ -21,13 +22,13 @@
 
 ## Android 安装
 
-1. 下载 [Android APK](https://github.com/daomi817/smtc-phone-remote/releases/latest/download/smtc-remote-1.3.0.apk)。
+1. 使用手机扫描下方二维码，或直接打开[国内 APK 下载地址](https://aka.doubaocdn.com/s/j2EI3Ti0gG)。
 2. 在手机上允许浏览器或文件管理器“安装未知应用”，然后安装 APK。
-3. 也可用手机扫描下方二维码打开同一个下载地址。
+3. 下载地址由国内 CDN 提供，无需访问 GitHub 或使用代理；GitHub 仅用于保存源码。
 
 ![Android 下载二维码](docs/images/android-download-qr.png)
 
-这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只从本项目 GitHub Release 下载。应用 ID 为 `com.daomi817.smtcremote`。
+这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只通过上述国内地址或项目二维码下载。应用 ID 为 `com.daomi817.smtcremote`。
 
 ## 快速开始
 
@@ -87,11 +88,11 @@ flutter build apk --release
 
 构建产物位于 `flutter_app/build/app/outputs/flutter-apk/app-release.apk`。项目默认配置适合个人侧载和测试；上架应用商店前请配置自己的发布签名。
 
-电脑端测试：
+客户端测试：
 
 ```powershell
-# 在项目根目录执行
-.venv\Scripts\python.exe -m unittest discover -s tests -v
+# 在 flutter_app 目录执行
+flutter test
 ```
 
 ## 项目结构
@@ -104,8 +105,7 @@ smtc-phone-remote/
 ├─ start.bat                  # 手动启动入口
 ├─ requirements.txt
 ├─ web/                       # 原生 HTML/CSS/JavaScript 浏览器客户端
-├─ tests/                     # Python 服务、发现和媒体控制测试
-├─ docs/images/               # 文档图片与下载二维码
+├─ docs/images/               # 文档图片与国内下载二维码
 └─ flutter_app/
    ├─ lib/main.dart           # 配对、遥控、响应式界面
    ├─ lib/app_theme.dart      # 双主题与系统栏样式

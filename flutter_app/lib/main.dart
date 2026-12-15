@@ -122,18 +122,18 @@ Future<bool> defaultProbeServer(String baseUrl) async {
 const String prefsThemeMode = 'music_remote_theme_mode';
 
 ThemeMode _themeModeFromName(String? name) {
-  return ThemeMode.values.asNameMap()[name] ?? ThemeMode.system;
+  return name == ThemeMode.dark.name ? ThemeMode.dark : ThemeMode.light;
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  var initialThemeMode = ThemeMode.system;
+  var initialThemeMode = ThemeMode.light;
   try {
     final prefs = await SharedPreferences.getInstance();
     initialThemeMode = _themeModeFromName(prefs.getString(prefsThemeMode));
   } catch (_) {
-    // Keep the system theme if preferences are temporarily unavailable.
+    // Keep the light theme if preferences are temporarily unavailable.
   }
   runApp(MusicRemoteApp(initialThemeMode: initialThemeMode));
 }
@@ -141,12 +141,14 @@ Future<void> main() async {
 class MusicRemoteApp extends StatefulWidget {
   const MusicRemoteApp({
     super.key,
-    this.initialThemeMode = ThemeMode.system,
+    this.initialThemeMode = ThemeMode.light,
+    this.httpClient,
     this.discoverServers = LanDiscovery.discover,
     this.probeServer = defaultProbeServer,
   });
 
   final ThemeMode initialThemeMode;
+  final http.Client? httpClient;
   final DiscoverServers discoverServers;
   final ProbeServer probeServer;
 
@@ -155,7 +157,9 @@ class MusicRemoteApp extends StatefulWidget {
 }
 
 class _MusicRemoteAppState extends State<MusicRemoteApp> {
-  late ThemeMode _themeMode = widget.initialThemeMode;
+  late ThemeMode _themeMode = widget.initialThemeMode == ThemeMode.dark
+      ? ThemeMode.dark
+      : ThemeMode.light;
 
   void _changeThemeMode(ThemeMode mode) {
     if (mode == _themeMode) return;
@@ -187,6 +191,7 @@ class _MusicRemoteAppState extends State<MusicRemoteApp> {
         );
       },
       home: RemoteHome(
+        httpClient: widget.httpClient,
         discoverServers: widget.discoverServers,
         probeServer: widget.probeServer,
         themeMode: _themeMode,
@@ -196,40 +201,20 @@ class _MusicRemoteAppState extends State<MusicRemoteApp> {
   }
 }
 
-class _ThemeModeMenu extends StatelessWidget {
-  const _ThemeModeMenu({required this.mode, required this.onChanged});
+class _ThemeToggle extends StatelessWidget {
+  const _ThemeToggle({required this.mode, required this.onChanged});
 
   final ThemeMode mode;
   final ValueChanged<ThemeMode> onChanged;
 
   @override
   Widget build(BuildContext context) {
-    return PopupMenuButton<ThemeMode>(
-      tooltip: '主题颜色',
-      initialValue: mode,
-      onSelected: onChanged,
-      icon: Icon(switch (mode) {
-        ThemeMode.system => Icons.brightness_auto_outlined,
-        ThemeMode.light => Icons.light_mode_outlined,
-        ThemeMode.dark => Icons.dark_mode_outlined,
-      }),
-      itemBuilder: (context) => [
-        CheckedPopupMenuItem(
-          value: ThemeMode.system,
-          checked: mode == ThemeMode.system,
-          child: Text('跟随系统'),
-        ),
-        CheckedPopupMenuItem(
-          value: ThemeMode.light,
-          checked: mode == ThemeMode.light,
-          child: Text('浅色'),
-        ),
-        CheckedPopupMenuItem(
-          value: ThemeMode.dark,
-          checked: mode == ThemeMode.dark,
-          child: Text('深色'),
-        ),
-      ],
+    final dark = mode == ThemeMode.dark;
+    return IconButton(
+      key: const ValueKey('theme-toggle'),
+      tooltip: dark ? '切换到浅色' : '切换到深色',
+      onPressed: () => onChanged(dark ? ThemeMode.light : ThemeMode.dark),
+      icon: Icon(dark ? Icons.light_mode_outlined : Icons.dark_mode_outlined),
     );
   }
 }
@@ -241,7 +226,10 @@ class RemoteHome extends StatefulWidget {
     required this.probeServer,
     required this.themeMode,
     required this.onThemeModeChanged,
+    this.httpClient,
   });
+
+  final http.Client? httpClient;
 
   final DiscoverServers discoverServers;
   final ProbeServer probeServer;
@@ -253,6 +241,8 @@ class RemoteHome extends StatefulWidget {
 }
 
 class _RemoteHomeState extends State<RemoteHome> {
+  late final http.Client _client = widget.httpClient ?? http.Client();
+  late final bool _ownsClient = widget.httpClient == null;
   final TextEditingController _codeController = TextEditingController();
   String _baseUrl = defaultBaseUrl;
   String _deviceName = '';
@@ -280,6 +270,7 @@ class _RemoteHomeState extends State<RemoteHome> {
   void dispose() {
     _pollTimer?.cancel();
     _codeController.dispose();
+    if (_ownsClient) _client.close();
     super.dispose();
   }
 
@@ -317,7 +308,7 @@ class _RemoteHomeState extends State<RemoteHome> {
 
   Future<String?> _fetchDeviceName(String url) async {
     try {
-      final response = await http
+      final response = await _client
           .get(Uri.parse('$url/api/health'))
           .timeout(const Duration(seconds: 1));
       if (response.statusCode != 200) return null;
@@ -428,13 +419,13 @@ class _RemoteHomeState extends State<RemoteHome> {
   }
 
   Future<http.Response> _get(String path) {
-    return http
+    return _client
         .get(Uri.parse('$_baseUrl$path'), headers: _headers())
         .timeout(const Duration(seconds: 5));
   }
 
   Future<http.Response> _post(String path, Map<String, dynamic> body) {
-    return http
+    return _client
         .post(
           Uri.parse('$_baseUrl$path'),
           headers: _headers(),
@@ -486,7 +477,7 @@ class _RemoteHomeState extends State<RemoteHome> {
     });
 
     try {
-      final response = await http
+      final response = await _client
           .post(
             Uri.parse('$url/api/pair'),
             headers: const {'Content-Type': 'application/json'},
@@ -601,6 +592,7 @@ class _RemoteHomeState extends State<RemoteHome> {
     return Scaffold(
       body: _AppBackground(
         child: SafeArea(
+          bottom: false,
           child: _loading
               ? const Center(child: CircularProgressIndicator())
               : _token == null
@@ -621,7 +613,7 @@ class _RemoteHomeState extends State<RemoteHome> {
         horizontalPadding,
         18,
         horizontalPadding,
-        32,
+        24 + MediaQuery.paddingOf(context).bottom,
       ),
       child: Center(
         child: ConstrainedBox(
@@ -637,7 +629,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                   Expanded(
                     child: Align(
                       alignment: Alignment.centerRight,
-                      child: _ThemeModeMenu(
+                      child: _ThemeToggle(
                         mode: widget.themeMode,
                         onChanged: widget.onThemeModeChanged,
                       ),
@@ -936,232 +928,278 @@ class _RemoteHomeState extends State<RemoteHome> {
     final state = status?['status'] as String?;
     final playing = state == 'playing';
     final unknown = state == 'unknown';
+    final hasControls = available && status != null;
     final canPrevious = status?['can_previous'] as bool? ?? false;
     final canNext = status?['can_next'] as bool? ?? false;
     final canToggle = playing
         ? (status?['can_pause'] as bool? ?? false)
         : (status?['can_play'] as bool? ?? false);
+    final textScale = MediaQuery.textScalerOf(context).scale(1);
+    final playerRailHeight =
+        82.0 + (textScale - 1).clamp(0.0, 1.0).toDouble() * 40;
+    final connectionLabel = _networkError
+        ? '连接异常'
+        : available
+        ? '已连接'
+        : '等待播放器';
 
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(
-        horizontalPadding,
-        12,
-        horizontalPadding,
-        28,
-      ),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
-                runSpacing: 8,
+    return Column(
+      children: [
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Padding(
+              padding: EdgeInsets.fromLTRB(horizontalPadding, 10, 8, 8),
+              child: Row(
                 children: [
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: _networkError
-                                  ? palette.danger
-                                  : palette.success,
-                              shape: BoxShape.circle,
-                              boxShadow: [
-                                BoxShadow(
-                                  color:
-                                      (_networkError
-                                              ? palette.danger
-                                              : palette.success)
-                                          .withValues(alpha: 0.45),
-                                  blurRadius: 10,
-                                  spreadRadius: 1,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '音乐遥控',
+                          style: TextStyle(
+                            color: palette.text,
+                            fontSize: 25,
+                            height: 1.15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        Row(
+                          children: [
+                            Container(
+                              width: 7,
+                              height: 7,
+                              decoration: BoxDecoration(
+                                color: _networkError
+                                    ? palette.danger
+                                    : palette.success,
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                _deviceName.isEmpty
+                                    ? connectionLabel
+                                    : '$connectionLabel · $_deviceName',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: palette.muted,
+                                  fontSize: 12,
                                 ),
-                              ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  _ThemeToggle(
+                    mode: widget.themeMode,
+                    onChanged: widget.onThemeModeChanged,
+                  ),
+                  IconButton(
+                    tooltip: '重新配对',
+                    onPressed: _reconnect,
+                    icon: const Icon(Icons.sync_rounded),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              horizontalPadding,
+              8,
+              horizontalPadding,
+              18 + (hasControls ? 0 : MediaQuery.paddingOf(context).bottom),
+            ),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 520),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (players.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          Text(
+                            '选择播放器',
+                            style: TextStyle(
+                              color: palette.text,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
-                          const SizedBox(width: 7),
+                          const Spacer(),
                           Text(
-                            _networkError
-                                ? '连接异常'
-                                : available
-                                ? '电脑端已连接'
-                                : '等待播放器',
+                            '读取电脑当前会话',
                             style: TextStyle(
                               color: palette.muted,
-                              fontSize: 12,
+                              fontSize: 11,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 6),
-                      Text(
-                        '音乐遥控',
-                        style: TextStyle(
-                          color: palette.text,
-                          fontSize: 25,
-                          height: 1.1,
-                          fontWeight: FontWeight.w700,
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: playerRailHeight,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: players.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (context, index) {
+                            final player =
+                                players[index] as Map<String, dynamic>;
+                            final id = '${player['id'] ?? ''}';
+                            return _PlayerChip(
+                              playerId: id,
+                              name: '${player['name'] ?? ''}',
+                              status: '${player['status'] ?? ''}',
+                              selected: id == _selectedPlayer,
+                              enabled: !_busy,
+                              onTap: () => _selectPlayer(id),
+                            );
+                          },
                         ),
                       ),
+                      const SizedBox(height: 18),
                     ],
-                  ),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _ThemeModeMenu(
-                        mode: widget.themeMode,
-                        onChanged: widget.onThemeModeChanged,
+                    if (!hasControls)
+                      _EmptyState(
+                        message: _networkError
+                            ? (_message.isNotEmpty
+                                  ? _message
+                                  : '无法连接电脑，请检查网络后重新查找。')
+                            : (status?['message']?.toString() ??
+                                  '还没有检测到播放器，请先打开播放器并播放一首歌。'),
+                        onRetry: _refreshStatus,
+                      )
+                    else
+                      _NowPlayingCard(
+                        playerId: _selectedPlayer,
+                        title: '${status['title'] ?? ''}',
+                        artist: '${status['artist'] ?? ''}',
+                        stateLabel: unknown
+                            ? '媒体键模式'
+                            : playing
+                            ? '正在播放'
+                            : '已暂停',
+                        playing: playing,
                       ),
-                      TextButton(onPressed: _reconnect, child: Text('重新配对')),
+                    if (_message.isNotEmpty && available) ...[
+                      const SizedBox(height: 14),
+                      _StatusNotice(message: _message),
                     ],
-                  ),
-                ],
-              ),
-              if (players.isNotEmpty) ...[
-                const SizedBox(height: 26),
-                Row(
-                  children: [
-                    Text(
-                      '选择播放器',
-                      style: TextStyle(
-                        color: palette.text,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Spacer(),
-                    Text(
-                      'SMTC 已检测',
-                      style: TextStyle(color: palette.muted, fontSize: 11),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.shield_outlined,
+                          color: palette.muted,
+                          size: 15,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            '仅发送播放控制，不修改电脑音量',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: palette.muted,
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 84,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: players.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) {
-                      final player = players[index] as Map<String, dynamic>;
-                      final id = '${player['id'] ?? ''}';
-                      final selected = id == _selectedPlayer;
-                      return _PlayerChip(
-                        playerId: id,
-                        name: '${player['name'] ?? ''}',
-                        status: '${player['status'] ?? ''}',
-                        selected: selected,
-                        enabled: !_busy,
-                        onTap: () => _selectPlayer(id),
-                      );
-                    },
-                  ),
-                ),
-              ],
-              const SizedBox(height: 22),
-              if (!available || status == null)
-                _EmptyState(
-                  message: _networkError
-                      ? (_message.isNotEmpty ? _message : '无法连接电脑，请检查网络后重新查找。')
-                      : (status?['message']?.toString() ??
-                            '还没有检测到播放器，请先打开播放器并播放一首歌。'),
-                  onRetry: _refreshStatus,
-                )
-              else ...[
-                _NowPlayingCard(
-                  playerId: _selectedPlayer,
-                  title: '${status['title'] ?? ''}',
-                  artist: '${status['artist'] ?? ''}',
-                  stateLabel: unknown
-                      ? '媒体键模式'
-                      : playing
-                      ? '正在播放'
-                      : '已暂停',
-                  playing: playing,
-                ),
-                const SizedBox(height: 18),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 22,
-                  ),
-                  decoration: _panelDecoration(
-                    palette,
-                    color: palette.surface.withValues(alpha: 0.72),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _ControlButton(
-                          icon: Icons.skip_previous_rounded,
-                          label: '上一首',
-                          enabled: canPrevious && !_busy,
-                          onPressed: () => _control('prev'),
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        flex: 2,
-                        child: _ControlButton(
-                          icon: playing
-                              ? Icons.pause_rounded
-                              : Icons.play_arrow_rounded,
-                          label: playing ? '暂停' : '播放',
-                          primary: true,
-                          enabled: canToggle && !_busy,
-                          onPressed: () => _control('toggle'),
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: _ControlButton(
-                          icon: Icons.skip_next_rounded,
-                          label: '下一首',
-                          enabled: canNext && !_busy,
-                          onPressed: () => _control('next'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (_message.isNotEmpty && available) ...[
-                const SizedBox(height: 16),
-                _StatusNotice(message: _message),
-              ],
-              const SizedBox(height: 22),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(
-                    Icons.shield_outlined,
-                    color: palette.muted.withValues(alpha: 0.8),
-                    size: 15,
-                  ),
-                  SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '电脑端服务需保持开启 · 建议仅在可信网络中使用',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: palette.muted, fontSize: 11),
-                    ),
-                  ),
-                ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
+        if (hasControls)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: palette.surface,
+              border: Border(top: BorderSide(color: palette.divider)),
+            ),
+            child: SafeArea(
+              key: const ValueKey('transport-safe-area'),
+              top: false,
+              minimum: const EdgeInsets.only(bottom: 8),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 520),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          runSpacing: 4,
+                          children: [
+                            Text(
+                              unknown ? 'Windows 媒体键模式' : 'Windows SMTC · 实时同步',
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 11,
+                              ),
+                            ),
+                            Text(
+                              playing ? '正在播放' : '已暂停',
+                              style: TextStyle(
+                                color: playing
+                                    ? palette.success
+                                    : palette.muted,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                          children: [
+                            _ControlButton(
+                              icon: Icons.skip_previous_rounded,
+                              label: '上一首',
+                              enabled: canPrevious && !_busy,
+                              onPressed: () => _control('prev'),
+                            ),
+                            _ControlButton(
+                              icon: playing
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              label: playing ? '暂停' : '播放',
+                              primary: true,
+                              enabled: canToggle && !_busy,
+                              onPressed: () => _control('toggle'),
+                            ),
+                            _ControlButton(
+                              icon: Icons.skip_next_rounded,
+                              label: '下一首',
+                              enabled: canNext && !_busy,
+                              onPressed: () => _control('next'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1277,62 +1315,61 @@ class _PlayerChip extends StatelessWidget {
     final stateLabel = statusLabels[status] ?? '状态未知';
     final isPlaying = status == 'playing';
     return SizedBox(
-      width: 132,
+      width: 108,
       child: OutlinedButton(
         onPressed: enabled ? onTap : null,
         style: OutlinedButton.styleFrom(
-          minimumSize: const Size(132, 82),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          minimumSize: const Size(108, 80),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
           side: BorderSide(
             color: selected ? palette.accent : palette.divider,
-            width: selected ? 1.4 : 1,
+            width: selected ? 1.3 : 1,
           ),
           backgroundColor: selected
-              ? palette.accent.withValues(alpha: 0.14)
-              : palette.surface.withValues(alpha: 0.58),
+              ? palette.accent.withValues(alpha: 0.10)
+              : palette.surface.withValues(alpha: 0.62),
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(15),
           ),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Row(
-              children: [
-                _PlayerLogo(playerId, size: 27),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: palette.text,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
+            _PlayerLogo(playerId, size: 25),
+            const SizedBox(height: 4),
+            Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: palette.text,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            const SizedBox(height: 9),
+            const SizedBox(height: 2),
             Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 6,
-                  height: 6,
+                  width: 5,
+                  height: 5,
                   decoration: BoxDecoration(
                     color: isPlaying ? palette.success : palette.muted,
                     shape: BoxShape.circle,
                   ),
                 ),
-                const SizedBox(width: 5),
-                Text(
-                  stateLabel,
-                  style: TextStyle(
-                    color: isPlaying ? palette.success : palette.muted,
-                    fontSize: 11,
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    stateLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: isPlaying ? palette.success : palette.muted,
+                      fontSize: 10,
+                    ),
                   ),
                 ),
               ],
@@ -1365,37 +1402,32 @@ class _NowPlayingCard extends StatelessWidget {
     final statusColor = playing ? palette.success : palette.muted;
     return Container(
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [palette.cardStart, palette.cardEnd],
-        ),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: palette.accent.withValues(alpha: 0.22)),
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: palette.border),
         boxShadow: [
           BoxShadow(
-            color: palette.accent.withValues(alpha: 0.12),
-            blurRadius: 34,
-            offset: const Offset(0, 18),
+            color: palette.accent.withValues(alpha: 0.08),
+            blurRadius: 28,
+            offset: const Offset(0, 14),
           ),
         ],
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(28),
+        borderRadius: BorderRadius.circular(24),
         child: Stack(
           children: [
             Positioned(
-              top: -70,
-              right: -60,
+              top: -110,
+              left: 30,
+              right: 30,
               child: IgnorePointer(
                 child: Container(
-                  width: 210,
                   height: 210,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
                     gradient: RadialGradient(
                       colors: [
-                        palette.accent.withValues(alpha: 0.18),
+                        palette.accent.withValues(alpha: 0.13),
                         palette.accent.withValues(alpha: 0),
                       ],
                     ),
@@ -1404,133 +1436,123 @@ class _NowPlayingCard extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.all(22),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: statusColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: statusColor.withValues(alpha: 0.18),
+                  Align(
+                    alignment: Alignment.center,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            playing
+                                ? Icons.graphic_eq_rounded
+                                : Icons.pause_circle_outline_rounded,
+                            size: 15,
+                            color: statusColor,
                           ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              playing
-                                  ? Icons.graphic_eq_rounded
-                                  : Icons.pause_circle_outline_rounded,
-                              size: 15,
+                          const SizedBox(width: 5),
+                          Text(
+                            stateLabel,
+                            style: TextStyle(
                               color: statusColor,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
                             ),
-                            const SizedBox(width: 5),
-                            Text(
-                              stateLabel,
-                              style: TextStyle(
-                                color: statusColor,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        'NOW PLAYING',
-                        style: TextStyle(
-                          color: palette.subtle,
-                          fontSize: 10,
-                          letterSpacing: 1.4,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 22),
-                  Row(
-                    children: [
-                      Container(
-                        width: 98,
-                        height: 98,
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            colors: [palette.albumStart, palette.albumEnd],
                           ),
-                          borderRadius: BorderRadius.circular(24),
-                          border: Border.all(
-                            color: palette.accent.withValues(alpha: 0.20),
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: palette.accent.withValues(alpha: 0.10),
-                              blurRadius: 18,
-                              offset: const Offset(0, 10),
-                            ),
-                          ],
-                        ),
-                        child: Center(
-                          child: _PlayerLogo(playerId ?? '', size: 58),
-                        ),
+                        ],
                       ),
-                      const SizedBox(width: 18),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title.isEmpty ? '未获取到歌曲' : title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: palette.text,
-                                fontSize: 23,
-                                height: 1.25,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              artist.isEmpty ? '未知歌手' : artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: palette.muted,
-                                fontSize: 14,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 18),
+                  Center(
+                    child: Container(
+                      width: 104,
+                      height: 104,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [palette.albumStart, palette.albumEnd],
+                        ),
+                        border: Border.all(
+                          color: palette.accent.withValues(alpha: 0.18),
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: palette.accent.withValues(alpha: 0.10),
+                            blurRadius: 22,
+                            offset: const Offset(0, 10),
+                          ),
+                        ],
+                      ),
+                      child: Center(
+                        child: _PlayerLogo(playerId ?? '', size: 54),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 17),
+                  Text(
+                    '当前媒体会话',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: palette.muted,
+                      fontSize: 11,
+                      letterSpacing: 0.4,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    title.isEmpty ? '未获取到歌曲' : title,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: palette.text,
+                      fontSize: 28,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    artist.isEmpty ? '未知歌手' : artist,
+                    textAlign: TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: palette.muted, fontSize: 13),
+                  ),
+                  const SizedBox(height: 16),
                   Divider(color: palette.divider, height: 1),
-                  const SizedBox(height: 13),
+                  const SizedBox(height: 12),
                   Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
                     children: [
                       Icon(
-                        Icons.sensors_rounded,
+                        Icons.desktop_windows_outlined,
                         size: 15,
-                        color: palette.accent.withValues(alpha: 0.85),
+                        color: palette.muted,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        stateLabel == '媒体键模式'
-                            ? '媒体键模式 · 状态受限'
-                            : 'Windows SMTC · 实时同步',
-                        style: TextStyle(color: palette.muted, fontSize: 11),
+                      Flexible(
+                        child: Text(
+                          stateLabel == '媒体键模式'
+                              ? '媒体键模式 · 状态受限'
+                              : '曲目与状态由电脑实时同步',
+                          style: TextStyle(color: palette.muted, fontSize: 11),
+                        ),
                       ),
                     ],
                   ),
@@ -1562,68 +1584,45 @@ class _ControlButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final radius = BorderRadius.circular(26);
+    final diameter = primary ? 80.0 : 60.0;
     return Semantics(
       button: true,
       enabled: enabled,
       label: label,
       child: Opacity(
-        opacity: enabled ? 1 : 0.42,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: enabled ? onPressed : null,
-            borderRadius: radius,
-            child: Ink(
-              decoration: BoxDecoration(
-                gradient: primary
-                    ? LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [palette.accent, palette.accentStrong],
-                      )
-                    : null,
-                color: primary ? null : palette.surfaceStrong,
-                borderRadius: radius,
-                border: Border.all(
-                  color: primary
-                      ? palette.accent.withValues(alpha: 0.55)
-                      : palette.border,
+        opacity: enabled ? 1 : 0.38,
+        child: Tooltip(
+          message: label,
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: enabled ? onPressed : null,
+              customBorder: const CircleBorder(),
+              child: Ink(
+                width: diameter,
+                height: diameter,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: primary ? palette.accent : palette.surfaceStrong,
+                  border: Border.all(
+                    color: primary ? Colors.transparent : palette.border,
+                  ),
+                  boxShadow: primary
+                      ? [
+                          BoxShadow(
+                            color: palette.accent.withValues(alpha: 0.22),
+                            blurRadius: 20,
+                            offset: const Offset(0, 9),
+                          ),
+                        ]
+                      : null,
                 ),
-                boxShadow: primary
-                    ? [
-                        BoxShadow(
-                          color: palette.accentStrong.withValues(alpha: 0.28),
-                          blurRadius: 24,
-                          offset: const Offset(0, 12),
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Container(
-                constraints: BoxConstraints(minHeight: primary ? 108 : 86),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 4,
-                  vertical: 16,
-                ),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Icon(
-                      icon,
-                      size: primary ? 36 : 27,
-                      color: primary ? Colors.white : palette.text,
-                    ),
-                    const SizedBox(height: 7),
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: primary ? Colors.white : palette.text,
-                      ),
-                    ),
-                  ],
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: primary ? 34 : 28,
+                    color: primary ? palette.accentForeground : palette.text,
+                  ),
                 ),
               ),
             ),

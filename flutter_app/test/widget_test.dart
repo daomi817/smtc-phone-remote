@@ -46,7 +46,7 @@ void main() {
     expect(find.byType(TextField), findsOneWidget);
   });
 
-  testWidgets('theme menu changes and persists all theme modes', (
+  testWidgets('theme icon directly toggles and persists light and dark', (
     tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
@@ -58,21 +58,19 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    Future<void> choose(String label) async {
-      await tester.tap(find.byTooltip('主题颜色'));
-      await tester.pumpAndSettle();
-      final labelFinder = find.text(label).last;
-      await tester.tapAt(tester.getCenter(labelFinder));
-      await tester.pumpAndSettle();
-    }
-
     ThemeMode currentMode() =>
         tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode ??
-        ThemeMode.system;
+        ThemeMode.light;
     final context = tester.element(find.text('音乐遥控器'));
     final prefs = await SharedPreferences.getInstance();
+    final toggle = find.byKey(const ValueKey('theme-toggle'));
 
-    await choose('深色');
+    expect(currentMode(), ThemeMode.light);
+    expect(find.text('跟随系统'), findsNothing);
+    expect(find.byType(PopupMenuButton<ThemeMode>), findsNothing);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
     expect(currentMode(), ThemeMode.dark);
     expect(Theme.of(context).brightness, Brightness.dark);
     expect(prefs.getString(prefsThemeMode), ThemeMode.dark.name);
@@ -81,7 +79,8 @@ void main() {
     );
     expect(overlay.value.statusBarIconBrightness, Brightness.light);
 
-    await choose('浅色');
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
     expect(currentMode(), ThemeMode.light);
     expect(Theme.of(context).brightness, Brightness.light);
     expect(prefs.getString(prefsThemeMode), ThemeMode.light.name);
@@ -90,13 +89,27 @@ void main() {
     );
     expect(overlay.value.statusBarColor, const Color(0x00000000));
     expect(overlay.value.statusBarIconBrightness, Brightness.dark);
-
-    await choose('跟随系统');
-    expect(currentMode(), ThemeMode.system);
-    expect(prefs.getString(prefsThemeMode), ThemeMode.system.name);
   });
 
-  testWidgets('content stays inside system bar safe areas', (tester) async {
+  testWidgets('legacy system preference migrates to light', (tester) async {
+    SharedPreferences.setMockInitialValues({prefsThemeMode: 'system'});
+    await tester.pumpWidget(
+      MusicRemoteApp(
+        initialThemeMode: ThemeMode.system,
+        discoverServers: () async => [],
+        probeServer: (_) async => false,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode,
+      ThemeMode.light,
+    );
+  });
+
+  testWidgets('content avoids status bar without reserving bottom blank band', (
+    tester,
+  ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       MusicRemoteApp(
@@ -113,7 +126,7 @@ void main() {
           .first,
     );
     expect(safeArea.top, isTrue);
-    expect(safeArea.bottom, isTrue);
+    expect(safeArea.bottom, isFalse);
     expect(safeArea.left, isTrue);
     expect(safeArea.right, isTrue);
   });

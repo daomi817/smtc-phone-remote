@@ -27,7 +27,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(TextField), findsOneWidget, reason: '$size');
-      expect(find.byTooltip('主题颜色'), findsOneWidget, reason: '$size');
+      expect(
+        find.byKey(const ValueKey('theme-toggle')),
+        findsOneWidget,
+        reason: '$size',
+      );
       expect(find.text('酷狗音乐'), findsOneWidget, reason: '$size');
       expect(find.text('QQ 音乐'), findsOneWidget, reason: '$size');
       expect(find.text('网易云音乐'), findsOneWidget, reason: '$size');
@@ -75,8 +79,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('音乐遥控'), findsOneWidget);
-    expect(find.text('重新配对'), findsOneWidget);
-    expect(find.byTooltip('主题颜色'), findsOneWidget);
+    expect(find.byTooltip('重新配对'), findsOneWidget);
+    expect(find.byKey(const ValueKey('theme-toggle')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();

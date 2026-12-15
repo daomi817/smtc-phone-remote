@@ -2,7 +2,7 @@
 
 用手机遥控 Windows 电脑上的 **酷狗音乐、QQ 音乐和网易云音乐**，支持播放/暂停、上一首、下一首。
 
-电脑端使用 Python 与 Windows SMTC（系统媒体传输控制），手机端提供原生 Flutter Android App 和浏览器页面。项目不依赖 WebView，不需要安装 Node.js。
+电脑端使用 Python 与 Windows SMTC（系统媒体传输控制），手机端提供原生 Flutter Android App 和浏览器页面。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B-brightgreen.svg)](#android-安装)
@@ -10,7 +10,7 @@
 ## 功能
 
 - 按设备名自动发现电脑，App 不展示、也不要求输入电脑 IP。
-- 6 位配对码配对，后续请求使用随机 Bearer Token。
+- 6位配对码配对，后续请求使用随机 Bearer Token。
 - 显示歌曲、歌手、播放器和播放状态，可切换控制目标。
 - 深色、浅色、跟随系统三种主题，选择会保存在手机本地。
 - 适配系统状态栏、导航栏、小屏、横屏、大屏和字体缩放。
@@ -33,7 +33,7 @@
 
 ### 1. 启动电脑端
 
-要求：Windows 10 1809 或更新版本、Python 3.11–3.13。
+要求：Windows 10/11 或更新版本、Python 3.11–3.13。
 
 ```powershell
 git clone https://github.com/daomi817/smtc-phone-remote.git

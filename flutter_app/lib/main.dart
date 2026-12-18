@@ -31,6 +31,8 @@ const Map<String, String> statusLabels = {
   'disconnected': '未连接',
 };
 
+enum _MessageTone { info, loading, success, error }
+
 class _AppBackground extends StatelessWidget {
   const _AppBackground({required this.child});
 
@@ -253,12 +255,23 @@ class _RemoteHomeState extends State<RemoteHome> {
   String? _selectedPlayer;
   Map<String, dynamic>? _status;
   String _message = '';
+  _MessageTone _messageTone = _MessageTone.info;
+  String? _codeError;
   bool _loading = true;
   bool _busy = false;
+  bool _switchingPlayer = false;
   bool _networkError = false;
   bool _discovering = false;
   String _discoveryMessage = '';
+  int _pairRequestId = 0;
+  final Set<String> _pendingActions = <String>{};
+  final Map<String, int> _lastActionAt = <String, int>{};
   Timer? _pollTimer;
+
+  void _setMessage(String text, [_MessageTone tone = _MessageTone.info]) {
+    _message = text;
+    _messageTone = tone;
+  }
 
   @override
   void initState() {
@@ -292,18 +305,18 @@ class _RemoteHomeState extends State<RemoteHome> {
       _token = prefs.getString(prefsToken);
       _selectedPlayer = prefs.getString(prefsPlayer);
     } catch (_) {
-      _message = '无法读取本地设置，将继续使用默认配置。';
+      _setMessage('无法读取本地设置，本次连接不会被保存。', _MessageTone.info);
     }
     _safeSetState(() => _loading = false);
-    if (_baseUrl.isNotEmpty) {
-      final name = await _fetchDeviceName(_baseUrl);
-      if (name != null) _safeSetState(() => _deviceName = name);
-    }
-    await _discoverServer();
     if (_token != null && _baseUrl.isNotEmpty) {
       _startPolling();
-      await _refreshStatus();
+      unawaited(_refreshStatus());
     }
+    if (_baseUrl.isNotEmpty) {
+      final name = await _fetchDeviceName(_baseUrl);
+      if (name != null && mounted) _safeSetState(() => _deviceName = name);
+    }
+    await _discoverServer();
   }
 
   Future<String?> _fetchDeviceName(String url) async {
@@ -340,20 +353,37 @@ class _RemoteHomeState extends State<RemoteHome> {
         return;
       }
 
-      for (final device in devices) {
+      final savedUrl = _baseUrl;
+      final hasSaved = savedUrl.isNotEmpty;
+      final preferred = devices
+          .where((device) => _normalizeUrl(device.url) == savedUrl)
+          .toList();
+      final ordered = <DiscoveredServer>[
+        ...preferred,
+        ...devices.where((device) => _normalizeUrl(device.url) != savedUrl),
+      ];
+
+      for (final device in ordered) {
+        final normalized = _normalizeUrl(device.url);
+        final isSaved = hasSaved && normalized == savedUrl;
+        // Never silently abandon a paired computer for another discovered one.
+        if (_token != null && hasSaved && !isSaved) continue;
         if (await widget.probeServer(device.url)) {
           if (!mounted) return;
-          final changed = device.url != _baseUrl;
+          final changed = normalized != savedUrl;
           final name = device.name.isNotEmpty
               ? device.name
               : (await _fetchDeviceName(device.url) ?? '电脑');
-          _baseUrl = _normalizeUrl(device.url);
+          _baseUrl = normalized;
           await _prefs?.setString(prefsBaseUrl, _baseUrl);
           _safeSetState(() {
             _deviceName = name;
             _discoveryMessage = '已发现电脑：$name';
             if (changed && _token != null) {
-              _message = '已切换到新发现的电脑，正在重新连接...';
+              _setMessage(
+                '已切换到新发现的电脑，正在重新连接...',
+                _MessageTone.info,
+              );
             }
           });
           if (_token != null && changed) {
@@ -365,6 +395,10 @@ class _RemoteHomeState extends State<RemoteHome> {
         }
       }
 
+      if (_token != null && hasSaved && preferred.isEmpty) {
+        _safeSetState(() => _discoveryMessage = '发现其他电脑，已保持上次连接的设备。');
+        return;
+      }
       _safeSetState(() => _discoveryMessage = '发现电脑但连接失败，请检查防火墙。');
     } catch (_) {
       _safeSetState(() => _discoveryMessage = '查找失败，请确认电脑端服务已启动。');
@@ -384,7 +418,8 @@ class _RemoteHomeState extends State<RemoteHome> {
     await _prefs?.setString(prefsBaseUrl, url);
     await _prefs?.remove(prefsToken);
     _safeSetState(() {
-      _message = '已选择 $_deviceName，请输入配对码。';
+      _codeError = null;
+      _setMessage('已选择 $_deviceName，请输入配对码。', _MessageTone.info);
     });
   }
 
@@ -453,27 +488,34 @@ class _RemoteHomeState extends State<RemoteHome> {
     _networkError = false;
     _prefs?.remove(prefsToken);
     _safeSetState(() {
-      _message = '配对已失效，请重新输入电脑端配对码。';
+      _codeError = null;
+      _setMessage('配对已失效，请重新输入电脑端配对码。', _MessageTone.error);
     });
   }
 
   Future<void> _pair() async {
     final code = _codeController.text.trim();
     if (!RegExp(r'^\d{6}$').hasMatch(code)) {
-      _safeSetState(() => _message = '请输入 6 位数字配对码。');
+      _safeSetState(() {
+        _codeError = '请输入 6 位数字配对码。';
+        _setMessage('', _MessageTone.info);
+      });
       return;
     }
     if (_baseUrl.isEmpty) {
-      _safeSetState(() => _message = '请先查找并选择要连接的电脑。');
+      _safeSetState(
+        () => _setMessage('请先查找并选择要连接的电脑。', _MessageTone.error),
+      );
       return;
     }
-    if (_prefs == null) return;
 
     final url = _baseUrl;
-    await _prefs!.setString(prefsBaseUrl, url);
+    await _prefs?.setString(prefsBaseUrl, url);
+    final requestId = ++_pairRequestId;
     _safeSetState(() {
       _busy = true;
-      _message = '正在连接...';
+      _codeError = null;
+      _setMessage('正在连接...', _MessageTone.loading);
     });
 
     try {
@@ -484,26 +526,43 @@ class _RemoteHomeState extends State<RemoteHome> {
             body: jsonEncode({'code': code}),
           )
           .timeout(const Duration(seconds: 5));
+      if (!mounted || requestId != _pairRequestId) return;
       final data = jsonDecode(response.body) as Map<String, dynamic>;
       if (response.statusCode == 200 && data['token'] is String) {
         _token = data['token'] as String;
-        await _prefs!.setString(prefsToken, _token!);
+        await _prefs?.setString(prefsToken, _token!);
+        if (!mounted || requestId != _pairRequestId) return;
         _safeSetState(() {
-          _message = '';
+          _setMessage('', _MessageTone.info);
           _networkError = false;
         });
         _startPolling();
         await _refreshStatus();
       } else {
         _safeSetState(() {
-          _message = '${data['message'] ?? '配对失败，请核对配对码。'}';
+          _setMessage(
+            '${data['message'] ?? '配对失败，请核对配对码。'}',
+            _MessageTone.error,
+          );
         });
       }
     } catch (error) {
-      _safeSetState(() => _message = _friendlyError(error));
+      if (!mounted || requestId != _pairRequestId) return;
+      _safeSetState(() => _setMessage(_friendlyError(error), _MessageTone.error));
     } finally {
-      _safeSetState(() => _busy = false);
+      if (mounted && requestId == _pairRequestId) {
+        _safeSetState(() => _busy = false);
+      }
     }
+  }
+
+  void _cancelPair() {
+    if (!_busy) return;
+    _pairRequestId += 1;
+    _safeSetState(() {
+      _busy = false;
+      _setMessage('已取消连接。', _MessageTone.info);
+    });
   }
 
   Future<void> _refreshStatus() async {
@@ -514,6 +573,7 @@ class _RemoteHomeState extends State<RemoteHome> {
 
     try {
       final response = await _get('/api/status$suffix');
+      if (!mounted) return;
       if (response.statusCode == 401) {
         _handleUnauthorized();
         return;
@@ -524,65 +584,125 @@ class _RemoteHomeState extends State<RemoteHome> {
         _selectedPlayer = selected;
         await _prefs?.setString(prefsPlayer, selected);
       }
+      if (!mounted) return;
       _safeSetState(() {
         _status = data;
         _networkError = false;
-        _message = '${data['message'] ?? ''}';
+        _setMessage('${data['message'] ?? ''}', _MessageTone.info);
       });
     } catch (error) {
+      if (!mounted) return;
       _safeSetState(() {
         _status = null;
         _networkError = true;
-        _message = _friendlyError(error);
+        _setMessage(_friendlyError(error), _MessageTone.error);
       });
     }
   }
 
   Future<void> _selectPlayer(String playerId) async {
-    if (playerId == _selectedPlayer || _busy) return;
+    if (playerId == _selectedPlayer || _busy || _switchingPlayer) return;
+    final previous = _selectedPlayer;
     HapticFeedback.selectionClick();
-    _selectedPlayer = playerId;
+    _safeSetState(() {
+      _selectedPlayer = playerId;
+      _switchingPlayer = true;
+    });
     await _prefs?.setString(prefsPlayer, playerId);
     await _refreshStatus();
+    if (!mounted) return;
+    if (_token != null && _networkError) {
+      _selectedPlayer = previous;
+      if (previous != null) {
+        await _prefs?.setString(prefsPlayer, previous);
+      } else {
+        await _prefs?.remove(prefsPlayer);
+      }
+    }
+    _safeSetState(() => _switchingPlayer = false);
   }
 
   Future<void> _control(String action) async {
-    if (_token == null || _busy) return;
+    if (_token == null || _pendingActions.contains(action)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - (_lastActionAt[action] ?? 0) < 350) return;
+    _lastActionAt[action] = now;
     HapticFeedback.selectionClick();
-    _safeSetState(() => _busy = true);
+    _safeSetState(() => _pendingActions.add(action));
 
     try {
       final response = await _post('/api/control', {
         'action': action,
         if (_selectedPlayer != null) 'player': _selectedPlayer,
       });
+      if (!mounted) return;
       if (response.statusCode == 401) {
         _handleUnauthorized();
         return;
       }
       final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final ok = data['ok'] == true;
       _safeSetState(() {
-        _message = '${data['message'] ?? ''}';
+        _setMessage(
+          '${data['message'] ?? ''}',
+          ok ? _MessageTone.info : _MessageTone.error,
+        );
       });
-      if (data['ok'] == true) {
+      if (ok) {
         await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (!mounted) return;
         await _refreshStatus();
       }
     } catch (error) {
-      _safeSetState(() => _message = _friendlyError(error));
+      if (!mounted) return;
+      _safeSetState(() => _setMessage(_friendlyError(error), _MessageTone.error));
     } finally {
-      _safeSetState(() => _busy = false);
+      if (mounted) _safeSetState(() => _pendingActions.remove(action));
     }
+  }
+
+  Future<void> _confirmReconnect() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('重新配对？'),
+          content: const Text('将断开当前电脑，需要重新输入电脑端显示的 6 位配对码。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('重新配对'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && mounted) _reconnect();
+  }
+
+  Future<void> _retryDiscovery() async {
+    _safeSetState(() {
+      _networkError = false;
+      _setMessage('', _MessageTone.info);
+    });
+    await _discoverServer();
+    if (_token != null && mounted) await _refreshStatus();
   }
 
   void _reconnect() {
     _stopPolling();
     _token = null;
     _status = null;
+    _networkError = false;
     _codeController.clear();
     _prefs?.remove(prefsToken);
     _safeSetState(() {
-      _message = '请输入电脑端显示的 6 位配对码。';
+      _codeError = null;
+      _setMessage('请输入电脑端显示的 6 位配对码。', _MessageTone.info);
     });
     _discoverServer();
   }
@@ -624,16 +744,13 @@ class _RemoteHomeState extends State<RemoteHome> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  const Spacer(),
-                  const _BrandLockup(),
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: _ThemeToggle(
-                        mode: widget.themeMode,
-                        onChanged: widget.onThemeModeChanged,
-                      ),
-                    ),
+                  const SizedBox(width: 48),
+                  const Expanded(
+                    child: Center(child: _BrandLockup()),
+                  ),
+                  _ThemeToggle(
+                    mode: widget.themeMode,
+                    onChanged: widget.onThemeModeChanged,
                   ),
                 ],
               ),
@@ -698,7 +815,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                                 '自动发现电脑后输入配对码',
                                 style: TextStyle(
                                   color: palette.muted,
-                                  fontSize: 12,
+                                  fontSize: 13,
                                 ),
                               ),
                             ],
@@ -797,6 +914,25 @@ class _RemoteHomeState extends State<RemoteHome> {
                               height: 1.35,
                             ),
                           ),
+                          if (_deviceName.isEmpty && !_discovering) ...[
+                            const SizedBox(height: 8),
+                            for (final step in const [
+                              '双击电脑端 start.bat 启动遥控服务。',
+                              '让手机与电脑连接同一 Wi-Fi 或 VPN。',
+                              '如果仍找不到，检查电脑防火墙是否允许专用网络。',
+                            ])
+                              Padding(
+                                padding: const EdgeInsets.only(top: 4),
+                                child: Text(
+                                  '· $step',
+                                  style: TextStyle(
+                                    color: palette.muted,
+                                    fontSize: 12,
+                                    height: 1.45,
+                                  ),
+                                ),
+                              ),
+                          ],
                         ],
                       ),
                     ),
@@ -805,8 +941,20 @@ class _RemoteHomeState extends State<RemoteHome> {
                       controller: _codeController,
                       keyboardType: TextInputType.number,
                       textInputAction: TextInputAction.done,
+                      autofillHints: const [AutofillHints.oneTimeCode],
                       onSubmitted: (_) {
                         if (!_busy) _pair();
+                      },
+                      onChanged: (_) {
+                        if (_codeError != null ||
+                            _messageTone == _MessageTone.error) {
+                          _safeSetState(() {
+                            _codeError = null;
+                            if (_messageTone == _MessageTone.error) {
+                              _setMessage('', _MessageTone.info);
+                            }
+                          });
+                        }
                       },
                       inputFormatters: [
                         FilteringTextInputFormatter.digitsOnly,
@@ -819,63 +967,50 @@ class _RemoteHomeState extends State<RemoteHome> {
                         letterSpacing: 7,
                         color: palette.text,
                       ),
-                      decoration: const InputDecoration(
+                      decoration: InputDecoration(
                         labelText: '配对码',
                         hintText: '123456',
-                        prefixIcon: Icon(Icons.pin_outlined),
+                        prefixIcon: const Icon(Icons.pin_outlined),
+                        errorText: _codeError,
                       ),
                     ),
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 8),
+                    Text(
+                      '配对码显示在电脑端控制台窗口；忘记时可运行 python server.py --print-credentials 查看。',
+                      style: TextStyle(
+                        color: palette.muted,
+                        fontSize: 12,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                     SizedBox(
                       height: 56,
                       child: FilledButton.icon(
-                        onPressed: _busy ? null : _pair,
+                        onPressed: (_busy || _baseUrl.isEmpty) ? null : _pair,
                         icon: _busy
                             ? SizedBox(
                                 height: 20,
                                 width: 20,
                                 child: CircularProgressIndicator(
                                   strokeWidth: 2,
-                                  color: palette.text,
+                                  color: palette.muted,
                                 ),
                               )
                             : Icon(Icons.arrow_forward_rounded),
                         label: Text(_busy ? '正在连接...' : '连接电脑'),
                       ),
                     ),
+                    if (_busy) ...[
+                      const SizedBox(height: 4),
+                      TextButton(
+                        onPressed: _cancelPair,
+                        child: const Text('取消连接'),
+                      ),
+                    ],
                     if (_message.isNotEmpty) ...[
                       const SizedBox(height: 14),
-                      Container(
-                        padding: const EdgeInsets.all(13),
-                        decoration: BoxDecoration(
-                          color: palette.danger.withValues(alpha: 0.10),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: palette.danger.withValues(alpha: 0.22),
-                          ),
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Icon(
-                              Icons.error_outline_rounded,
-                              color: palette.danger,
-                              size: 19,
-                            ),
-                            const SizedBox(width: 9),
-                            Expanded(
-                              child: Text(
-                                _message,
-                                style: TextStyle(
-                                  color: palette.danger,
-                                  fontSize: 13,
-                                  height: 1.45,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                      _PairMessage(message: _message, tone: _messageTone),
                     ],
                   ],
                 ),
@@ -905,7 +1040,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                     child: Text(
                       '同一局域网或 VPN 组网后即可使用',
                       textAlign: TextAlign.center,
-                      style: TextStyle(color: palette.muted, fontSize: 12),
+                      style: TextStyle(color: palette.muted, fontSize: 13),
                     ),
                   ),
                 ],
@@ -928,6 +1063,7 @@ class _RemoteHomeState extends State<RemoteHome> {
     final state = status?['status'] as String?;
     final playing = state == 'playing';
     final unknown = state == 'unknown';
+    final statusLoading = status == null && !_networkError;
     final hasControls = available && status != null;
     final canPrevious = status?['can_previous'] as bool? ?? false;
     final canNext = status?['can_next'] as bool? ?? false;
@@ -936,12 +1072,26 @@ class _RemoteHomeState extends State<RemoteHome> {
         : (status?['can_play'] as bool? ?? false);
     final textScale = MediaQuery.textScalerOf(context).scale(1);
     final playerRailHeight =
-        82.0 + (textScale - 1).clamp(0.0, 1.0).toDouble() * 40;
+        86.0 + (textScale - 1).clamp(0.0, 1.0).toDouble() * 40;
     final connectionLabel = _networkError
         ? '连接异常'
+        : statusLoading
+        ? '正在连接'
         : available
         ? '已连接'
         : '等待播放器';
+    final dotColor = _networkError
+        ? palette.danger
+        : statusLoading
+        ? palette.muted
+        : available
+        ? palette.success
+        : palette.accent;
+    final stateLabel = unknown
+        ? '媒体键模式'
+        : (state != null && state != 'unknown' && statusLabels[state] != null)
+        ? statusLabels[state]!
+        : (playing ? '正在播放' : '已暂停');
 
     return Column(
       children: [
@@ -972,9 +1122,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                               width: 7,
                               height: 7,
                               decoration: BoxDecoration(
-                                color: _networkError
-                                    ? palette.danger
-                                    : palette.success,
+                                color: dotColor,
                                 shape: BoxShape.circle,
                               ),
                             ),
@@ -988,7 +1136,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: palette.muted,
-                                  fontSize: 12,
+                                  fontSize: 13,
                                 ),
                               ),
                             ),
@@ -1003,7 +1151,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                   ),
                   IconButton(
                     tooltip: '重新配对',
-                    onPressed: _reconnect,
+                    onPressed: _confirmReconnect,
                     icon: const Icon(Icons.sync_rounded),
                   ),
                 ],
@@ -1037,13 +1185,24 @@ class _RemoteHomeState extends State<RemoteHome> {
                             ),
                           ),
                           const Spacer(),
-                          Text(
-                            '读取电脑当前会话',
-                            style: TextStyle(
-                              color: palette.muted,
-                              fontSize: 11,
+                          if (_switchingPlayer) ...[
+                            SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: palette.accent,
+                              ),
                             ),
-                          ),
+                            const SizedBox(width: 6),
+                            Text(
+                              '正在切换…',
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -1062,7 +1221,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                               name: '${player['name'] ?? ''}',
                               status: '${player['status'] ?? ''}',
                               selected: id == _selectedPlayer,
-                              enabled: !_busy,
+                              enabled: !_busy && !_switchingPlayer,
                               onTap: () => _selectPlayer(id),
                             );
                           },
@@ -1070,31 +1229,50 @@ class _RemoteHomeState extends State<RemoteHome> {
                       ),
                       const SizedBox(height: 18),
                     ],
-                    if (!hasControls)
-                      _EmptyState(
-                        message: _networkError
-                            ? (_message.isNotEmpty
+                    if (statusLoading)
+                      const _LoadingState()
+                    else if (!hasControls)
+                      _networkError
+                          ? _EmptyState(
+                              icon: Icons.wifi_off_rounded,
+                              title: '暂时无法连接电脑',
+                              message: _message.isNotEmpty
                                   ? _message
-                                  : '无法连接电脑，请检查网络后重新查找。')
-                            : (status?['message']?.toString() ??
-                                  '还没有检测到播放器，请先打开播放器并播放一首歌。'),
-                        onRetry: _refreshStatus,
-                      )
+                                  : '无法连接电脑，请检查网络后重试。',
+                              steps: const [
+                                '确认电脑端遥控服务正在运行。',
+                                '确认手机与电脑处于同一可互通网络。',
+                                '检查电脑防火墙是否允许专用网络访问。',
+                              ],
+                              actionLabel: '重试连接',
+                              onRetry: _refreshStatus,
+                              secondaryLabel: '重新查找电脑',
+                              onSecondary: _retryDiscovery,
+                            )
+                          : _EmptyState(
+                              icon: Icons.headphones_outlined,
+                              title: '暂时没有可用播放器',
+                              message:
+                                  status?['message']?.toString() ??
+                                  '还没有检测到播放器，请先打开播放器并播放一首歌。',
+                              actionLabel: '重新检测',
+                              onRetry: _refreshStatus,
+                            )
                     else
                       _NowPlayingCard(
                         playerId: _selectedPlayer,
                         title: '${status['title'] ?? ''}',
                         artist: '${status['artist'] ?? ''}',
-                        stateLabel: unknown
-                            ? '媒体键模式'
-                            : playing
-                            ? '正在播放'
-                            : '已暂停',
+                        stateLabel: stateLabel,
                         playing: playing,
+                        mediaKeyMode: unknown,
                       ),
-                    if (_message.isNotEmpty && available) ...[
+                    if (_message.isNotEmpty && available && !statusLoading) ...[
                       const SizedBox(height: 14),
-                      _StatusNotice(message: _message),
+                      _StatusNotice(
+                        message: _message,
+                        isError: _messageTone == _MessageTone.error,
+                      ),
                     ],
                     const SizedBox(height: 14),
                     Row(
@@ -1112,7 +1290,7 @@ class _RemoteHomeState extends State<RemoteHome> {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               color: palette.muted,
-                              fontSize: 11,
+                              fontSize: 12,
                             ),
                           ),
                         ),
@@ -1139,58 +1317,32 @@ class _RemoteHomeState extends State<RemoteHome> {
                   constraints: const BoxConstraints(maxWidth: 520),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          runSpacing: 4,
-                          children: [
-                            Text(
-                              unknown ? 'Windows 媒体键模式' : 'Windows SMTC · 实时同步',
-                              style: TextStyle(
-                                color: palette.muted,
-                                fontSize: 11,
-                              ),
-                            ),
-                            Text(
-                              playing ? '正在播放' : '已暂停',
-                              style: TextStyle(
-                                color: playing
-                                    ? palette.success
-                                    : palette.muted,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
+                        _ControlButton(
+                          icon: Icons.skip_previous_rounded,
+                          label: '上一首',
+                          enabled: canPrevious,
+                          loading: _pendingActions.contains('prev'),
+                          onPressed: () => _control('prev'),
                         ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            _ControlButton(
-                              icon: Icons.skip_previous_rounded,
-                              label: '上一首',
-                              enabled: canPrevious && !_busy,
-                              onPressed: () => _control('prev'),
-                            ),
-                            _ControlButton(
-                              icon: playing
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              label: playing ? '暂停' : '播放',
-                              primary: true,
-                              enabled: canToggle && !_busy,
-                              onPressed: () => _control('toggle'),
-                            ),
-                            _ControlButton(
-                              icon: Icons.skip_next_rounded,
-                              label: '下一首',
-                              enabled: canNext && !_busy,
-                              onPressed: () => _control('next'),
-                            ),
-                          ],
+                        _ControlButton(
+                          icon: playing
+                              ? Icons.pause_rounded
+                              : Icons.play_arrow_rounded,
+                          label: playing ? '暂停' : '播放',
+                          primary: true,
+                          enabled: canToggle,
+                          loading: _pendingActions.contains('toggle'),
+                          onPressed: () => _control('toggle'),
+                        ),
+                        _ControlButton(
+                          icon: Icons.skip_next_rounded,
+                          label: '下一首',
+                          enabled: canNext,
+                          loading: _pendingActions.contains('next'),
+                          onPressed: () => _control('next'),
                         ),
                       ],
                     ),
@@ -1230,28 +1382,30 @@ class _BrandLockup extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Container(
-      padding: const EdgeInsets.all(13),
+      width: 68,
+      height: 68,
       decoration: BoxDecoration(
-        color: palette.surface.withValues(alpha: 0.82),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: palette.accent.withValues(alpha: 0.22)),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: palette.border),
         boxShadow: [
           BoxShadow(
-            color: palette.accent.withValues(alpha: 0.16),
-            blurRadius: 30,
-            offset: const Offset(0, 14),
+            color: Colors.black.withValues(
+              alpha: palette.brightness == Brightness.dark ? 0.34 : 0.16,
+            ),
+            blurRadius: 22,
+            offset: const Offset(0, 10),
           ),
         ],
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _PlayerLogo('kugou', size: 46),
-          SizedBox(width: 9),
-          _PlayerLogo('qq', size: 46),
-          SizedBox(width: 9),
-          _PlayerLogo('netease', size: 46),
-        ],
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(19),
+        child: Image.asset(
+          'assets/icon/app-icon-192.png',
+          width: 68,
+          height: 68,
+          fit: BoxFit.cover,
+          semanticLabel: '音乐遥控器应用图标',
+        ),
       ),
     );
   }
@@ -1282,7 +1436,7 @@ class _SupportChip extends StatelessWidget {
             label,
             style: TextStyle(
               color: palette.muted,
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: FontWeight.w500,
             ),
           ),
@@ -1314,67 +1468,85 @@ class _PlayerChip extends StatelessWidget {
     final palette = AppPalette.of(context);
     final stateLabel = statusLabels[status] ?? '状态未知';
     final isPlaying = status == 'playing';
-    return SizedBox(
-      width: 108,
-      child: OutlinedButton(
-        onPressed: enabled ? onTap : null,
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(108, 80),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-          side: BorderSide(
-            color: selected ? palette.accent : palette.divider,
-            width: selected ? 1.3 : 1,
-          ),
-          backgroundColor: selected
-              ? palette.accent.withValues(alpha: 0.10)
-              : palette.surface.withValues(alpha: 0.62),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(15),
-          ),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _PlayerLogo(playerId, size: 25),
-            const SizedBox(height: 4),
-            Text(
-              name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: palette.text,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ),
+    final semanticLabel =
+        '$name，$stateLabel${selected ? '，当前控制目标' : ''}';
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      selected: selected,
+      label: semanticLabel,
+      onTap: enabled ? onTap : null,
+      excludeSemantics: true,
+      child: SizedBox(
+        width: 108,
+        child: OutlinedButton(
+          onPressed: enabled ? onTap : null,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(108, 84),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            side: BorderSide(
+              color: selected ? palette.accent : palette.divider,
+              width: selected ? 1.6 : 1,
             ),
-            const SizedBox(height: 2),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 5,
-                  height: 5,
-                  decoration: BoxDecoration(
-                    color: isPlaying ? palette.success : palette.muted,
-                    shape: BoxShape.circle,
-                  ),
+            backgroundColor: selected
+                ? palette.accent.withValues(alpha: 0.10)
+                : palette.surface.withValues(alpha: 0.62),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(15),
+            ),
+          ),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              _PlayerLogo(playerId, size: 25),
+              const SizedBox(height: 4),
+              Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: palette.text,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
                 ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    stateLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
                       color: isPlaying ? palette.success : palette.muted,
-                      fontSize: 10,
+                      shape: BoxShape.circle,
                     ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      stateLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: isPlaying ? palette.success : palette.muted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  if (selected) ...[
+                    const SizedBox(width: 3),
+                    Icon(
+                      Icons.check_circle_rounded,
+                      size: 12,
+                      color: palette.accent,
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1388,6 +1560,7 @@ class _NowPlayingCard extends StatelessWidget {
     required this.artist,
     required this.stateLabel,
     required this.playing,
+    required this.mediaKeyMode,
   });
 
   final String? playerId;
@@ -1395,11 +1568,16 @@ class _NowPlayingCard extends StatelessWidget {
   final String artist;
   final String stateLabel;
   final bool playing;
+  final bool mediaKeyMode;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final statusColor = playing ? palette.success : palette.muted;
+    final statusColor = playing
+        ? palette.success
+        : mediaKeyMode
+        ? palette.accent
+        : palette.muted;
     return Container(
       decoration: BoxDecoration(
         color: palette.surface,
@@ -1407,7 +1585,9 @@ class _NowPlayingCard extends StatelessWidget {
         border: Border.all(color: palette.border),
         boxShadow: [
           BoxShadow(
-            color: palette.accent.withValues(alpha: 0.08),
+            color: Colors.black.withValues(
+              alpha: palette.brightness == Brightness.dark ? 0.30 : 0.10,
+            ),
             blurRadius: 28,
             offset: const Offset(0, 14),
           ),
@@ -1436,7 +1616,7 @@ class _NowPlayingCard extends StatelessWidget {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -1444,7 +1624,7 @@ class _NowPlayingCard extends StatelessWidget {
                     alignment: Alignment.center,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
+                        horizontal: 11,
                         vertical: 6,
                       ),
                       decoration: BoxDecoration(
@@ -1457,8 +1637,10 @@ class _NowPlayingCard extends StatelessWidget {
                           Icon(
                             playing
                                 ? Icons.graphic_eq_rounded
+                                : mediaKeyMode
+                                ? Icons.music_note_rounded
                                 : Icons.pause_circle_outline_rounded,
-                            size: 15,
+                            size: 16,
                             color: statusColor,
                           ),
                           const SizedBox(width: 5),
@@ -1466,7 +1648,7 @@ class _NowPlayingCard extends StatelessWidget {
                             stateLabel,
                             style: TextStyle(
                               color: statusColor,
-                              fontSize: 11,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -1491,8 +1673,12 @@ class _NowPlayingCard extends StatelessWidget {
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: palette.accent.withValues(alpha: 0.10),
-                            blurRadius: 22,
+                            color: Colors.black.withValues(
+                              alpha: palette.brightness == Brightness.dark
+                                  ? 0.24
+                                  : 0.08,
+                            ),
+                            blurRadius: 20,
                             offset: const Offset(0, 10),
                           ),
                         ],
@@ -1502,17 +1688,7 @@ class _NowPlayingCard extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 17),
-                  Text(
-                    '当前媒体会话',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: palette.muted,
-                      fontSize: 11,
-                      letterSpacing: 0.4,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 20),
                   Text(
                     title.isEmpty ? '未获取到歌曲' : title,
                     textAlign: TextAlign.center,
@@ -1532,30 +1708,20 @@ class _NowPlayingCard extends StatelessWidget {
                     textAlign: TextAlign.center,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: palette.muted, fontSize: 13),
+                    style: TextStyle(color: palette.muted, fontSize: 14),
                   ),
-                  const SizedBox(height: 16),
-                  Divider(color: palette.divider, height: 1),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.desktop_windows_outlined,
-                        size: 15,
+                  if (mediaKeyMode) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '媒体键控制可用，歌曲信息可能不会同步。',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
                         color: palette.muted,
+                        fontSize: 12,
+                        height: 1.45,
                       ),
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          stateLabel == '媒体键模式'
-                              ? '媒体键模式 · 状态受限'
-                              : '曲目与状态由电脑实时同步',
-                          style: TextStyle(color: palette.muted, fontSize: 11),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1573,6 +1739,7 @@ class _ControlButton extends StatelessWidget {
     required this.enabled,
     required this.onPressed,
     this.primary = false,
+    this.loading = false,
   });
 
   final IconData icon;
@@ -1580,37 +1747,43 @@ class _ControlButton extends StatelessWidget {
   final bool enabled;
   final VoidCallback onPressed;
   final bool primary;
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final diameter = primary ? 80.0 : 60.0;
+    final active = enabled && !loading;
     return Semantics(
       button: true,
-      enabled: enabled,
-      label: label,
+      enabled: active,
+      label: loading ? '$label，正在处理' : label,
       child: Opacity(
-        opacity: enabled ? 1 : 0.38,
+        opacity: enabled || loading ? 1 : 0.42,
         child: Tooltip(
           message: label,
           child: Material(
             color: Colors.transparent,
             child: InkWell(
-              onTap: enabled ? onPressed : null,
+              onTap: active ? onPressed : null,
               customBorder: const CircleBorder(),
               child: Ink(
                 width: diameter,
                 height: diameter,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: primary ? palette.accent : palette.surfaceStrong,
+                  color: primary ? palette.accentStrong : palette.surfaceStrong,
                   border: Border.all(
                     color: primary ? Colors.transparent : palette.border,
                   ),
                   boxShadow: primary
                       ? [
                           BoxShadow(
-                            color: palette.accent.withValues(alpha: 0.22),
+                            color: Colors.black.withValues(
+                              alpha: palette.brightness == Brightness.dark
+                                  ? 0.32
+                                  : 0.14,
+                            ),
                             blurRadius: 20,
                             offset: const Offset(0, 9),
                           ),
@@ -1618,11 +1791,24 @@ class _ControlButton extends StatelessWidget {
                       : null,
                 ),
                 child: Center(
-                  child: Icon(
-                    icon,
-                    size: primary ? 34 : 28,
-                    color: primary ? palette.accentForeground : palette.text,
-                  ),
+                  child: loading
+                      ? SizedBox(
+                          width: primary ? 28 : 22,
+                          height: primary ? 28 : 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: primary
+                                ? palette.accentForeground
+                                : palette.text,
+                          ),
+                        )
+                      : Icon(
+                          icon,
+                          size: primary ? 34 : 28,
+                          color: primary
+                              ? palette.accentForeground
+                              : palette.text,
+                        ),
                 ),
               ),
             ),
@@ -1633,11 +1819,60 @@ class _ControlButton extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.message, required this.onRetry});
+class _LoadingState extends StatelessWidget {
+  const _LoadingState();
 
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 40),
+      decoration: _panelDecoration(
+        palette,
+        color: palette.surface.withValues(alpha: 0.78),
+      ),
+      child: Column(
+        children: [
+          SizedBox(
+            width: 28,
+            height: 28,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.6,
+              color: palette.accent,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Text(
+            '正在获取播放状态…',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: palette.muted, fontSize: 14),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({
+    required this.icon,
+    required this.title,
+    required this.message,
+    required this.actionLabel,
+    required this.onRetry,
+    this.steps = const [],
+    this.secondaryLabel,
+    this.onSecondary,
+  });
+
+  final IconData icon;
+  final String title;
   final String message;
+  final String actionLabel;
   final VoidCallback onRetry;
+  final List<String> steps;
+  final String? secondaryLabel;
+  final VoidCallback? onSecondary;
 
   @override
   Widget build(BuildContext context) {
@@ -1658,15 +1893,12 @@ class _EmptyState extends StatelessWidget {
               shape: BoxShape.circle,
               border: Border.all(color: palette.accent.withValues(alpha: 0.18)),
             ),
-            child: Icon(
-              Icons.headphones_outlined,
-              color: palette.accent,
-              size: 30,
-            ),
+            child: Icon(icon, color: palette.accent, size: 30),
           ),
           const SizedBox(height: 18),
           Text(
-            '暂时没有可用播放器',
+            title,
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: palette.text,
               fontSize: 19,
@@ -1677,15 +1909,95 @@ class _EmptyState extends StatelessWidget {
           Text(
             message,
             textAlign: TextAlign.center,
-            style: TextStyle(color: palette.muted, fontSize: 13, height: 1.6),
+            style: TextStyle(color: palette.muted, fontSize: 14, height: 1.6),
           ),
-          const SizedBox(height: 20),
+          if (steps.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            for (var index = 0; index < steps.length; index++)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${index + 1}.',
+                      style: TextStyle(
+                        color: palette.accent,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        steps[index],
+                        style: TextStyle(
+                          color: palette.muted,
+                          fontSize: 13,
+                          height: 1.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          const SizedBox(height: 14),
           SizedBox(
             width: double.infinity,
             child: FilledButton.tonalIcon(
               onPressed: onRetry,
-              icon: Icon(Icons.refresh_rounded, size: 19),
-              label: Text('重新检测'),
+              icon: const Icon(Icons.refresh_rounded, size: 19),
+              label: Text(actionLabel),
+            ),
+          ),
+          if (secondaryLabel != null && onSecondary != null) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton.icon(
+                onPressed: onSecondary,
+                icon: const Icon(Icons.search_rounded, size: 18),
+                label: Text(secondaryLabel!),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _StatusNotice extends StatelessWidget {
+  const _StatusNotice({required this.message, this.isError = false});
+
+  final String message;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final toneColor = isError ? palette.danger : palette.accent;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: toneColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: toneColor.withValues(alpha: 0.18)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.info_outline_rounded,
+            color: toneColor,
+            size: 19,
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              message,
+              style: TextStyle(color: palette.text, fontSize: 13, height: 1.5),
             ),
           ),
         ],
@@ -1694,33 +2006,79 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class _StatusNotice extends StatelessWidget {
-  const _StatusNotice({required this.message});
+class _PairMessage extends StatelessWidget {
+  const _PairMessage({required this.message, required this.tone});
 
   final String message;
+  final _MessageTone tone;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.accent.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.accent.withValues(alpha: 0.14)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.info_outline_rounded, color: palette.accent, size: 19),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(color: palette.muted, fontSize: 12, height: 1.5),
+    final Color toneColor;
+    final Widget leading;
+    switch (tone) {
+      case _MessageTone.error:
+        toneColor = palette.danger;
+        leading = Icon(
+          Icons.error_outline_rounded,
+          color: toneColor,
+          size: 19,
+        );
+      case _MessageTone.loading:
+        toneColor = palette.accent;
+        leading = SizedBox(
+          width: 16,
+          height: 16,
+          child: CircularProgressIndicator(strokeWidth: 2, color: toneColor),
+        );
+      case _MessageTone.success:
+        toneColor = palette.success;
+        leading = Icon(
+          Icons.check_circle_outline_rounded,
+          color: toneColor,
+          size: 19,
+        );
+      case _MessageTone.info:
+        toneColor = palette.accent;
+        leading = Icon(
+          Icons.info_outline_rounded,
+          color: toneColor,
+          size: 19,
+        );
+    }
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: toneColor.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: toneColor.withValues(alpha: 0.22)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 1),
+              child: leading,
             ),
-          ),
-        ],
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                message,
+                style: TextStyle(
+                  color: tone == _MessageTone.error
+                      ? palette.danger
+                      : palette.text,
+                  fontSize: 13,
+                  height: 1.45,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

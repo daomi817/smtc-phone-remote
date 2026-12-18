@@ -28,7 +28,7 @@
 
 ![Android 下载二维码](docs/images/android-download-qr.png)
 
-这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只通过上述国内地址或项目二维码下载。应用 ID 为 `com.daomi817.smtcremote`。
+这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只通过上述国内地址或项目二维码下载。
 
 ## 快速开始
 

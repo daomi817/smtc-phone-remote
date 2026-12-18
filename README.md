@@ -22,13 +22,13 @@
 
 ## Android 安装
 
-1. 使用手机扫描下方二维码，或直接打开[国内 APK 下载地址](https://aka.doubaocdn.com/s/j2EI3Ti0gG)。
+1. 使用手机扫描下方二维码，或直接打开 [GitHub Release APK 下载地址](https://github.com/daomi817/smtc-phone-remote/releases/download/v1.4.0/smtc-remote-1.4.0.apk)。
 2. 在手机上允许浏览器或文件管理器“安装未知应用”，然后安装 APK。
-3. 下载地址由国内 CDN 提供，无需访问 GitHub 或使用代理；GitHub 仅用于保存源码。
+3. 下载地址指向 GitHub Releases 附件；如当前网络访问 GitHub 较慢，可开启代理后下载。
 
 ![Android 下载二维码](docs/images/android-download-qr.png)
 
-这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只通过上述国内地址或项目二维码下载。
+这是侧载 APK，不经过应用商店。Android 可能显示安装来源提示；请只通过上述 GitHub Release 地址或项目二维码下载。
 
 ## 快速开始
 
@@ -105,7 +105,7 @@ smtc-phone-remote/
 ├─ start.bat                  # 手动启动入口
 ├─ requirements.txt
 ├─ web/                       # 原生 HTML/CSS/JavaScript 浏览器客户端
-├─ docs/images/               # 文档图片与国内下载二维码
+├─ docs/images/               # 文档图片与下载二维码
 └─ flutter_app/
    ├─ lib/main.dart           # 配对、遥控、响应式界面
    ├─ lib/app_theme.dart      # 双主题与系统栏样式

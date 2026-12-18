@@ -22,7 +22,7 @@
 
 ## Android 安装
 
-1. 使用手机扫描下方二维码，或直接打开 [GitHub Release APK 下载地址](https://github.com/daomi817/smtc-phone-remote/releases/download/v1.4.0/smtc-remote-1.4.0.apk)。
+1. 使用手机扫描下方二维码，或直接打开 [点击下载 APK](https://github.com/daomi817/smtc-phone-remote/releases/download/v1.4.0/smtc-remote-1.4.0.apk)。
 2. 在手机上允许浏览器或文件管理器“安装未知应用”，然后安装 APK。
 3. 下载地址指向 GitHub Releases 附件；如当前网络访问 GitHub 较慢，可开启代理后下载。
 
